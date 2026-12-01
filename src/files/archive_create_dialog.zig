@@ -40,7 +40,7 @@ pub const Geometry = struct {
     name: header.Rect,
     format_label_y: f64,
     format: header.Rect,
-    format_options: [3]header.Rect,
+    format_options: [2]header.Rect,
     compression_label_y: f64,
     compression: header.Rect,
     compression_options: [4]header.Rect,
@@ -105,7 +105,7 @@ pub fn geometry(w: i32, h: i32, placement: ui_dialog.Placement) Geometry {
     const option_height: f64 = 28;
     const format_menu_y = @min(
         format.y + format.h + 4,
-        panel.y + panel.h - 4 - 3 * option_height,
+        panel.y + panel.h - 4 - 2 * option_height,
     );
     const compression_menu_y = @min(
         compression.y + compression.h + 4,
@@ -125,7 +125,6 @@ pub fn geometry(w: i32, h: i32, placement: ui_dialog.Placement) Geometry {
         .format_options = .{
             .{ .x = format.x, .y = format_menu_y, .w = format.w, .h = option_height },
             .{ .x = format.x, .y = format_menu_y + option_height, .w = format.w, .h = option_height },
-            .{ .x = format.x, .y = format_menu_y + 2 * option_height, .w = format.w, .h = option_height },
         },
         .compression_label_y = top + 139,
         .compression = compression,
@@ -163,7 +162,7 @@ test "Create Archive window fits and separates its controls" {
         try std.testing.expectEqual(g.format.w, g.compression.w);
         try std.testing.expect(g.compression.x + g.compression.w <= g.panel.x + g.panel.w - pad);
         try std.testing.expect(g.format_options[0].y >= g.panel.y);
-        try std.testing.expect(g.format_options[2].y + g.format_options[2].h <= g.panel.y + g.panel.h);
+        try std.testing.expect(g.format_options[1].y + g.format_options[1].h <= g.panel.y + g.panel.h);
         try std.testing.expect(g.compression_options[0].y >= g.panel.y);
         try std.testing.expect(g.compression_options[3].y + g.compression_options[3].h <= g.panel.y + g.panel.h);
         try std.testing.expect(g.cancel.x + g.cancel.w < g.create.x);
