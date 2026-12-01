@@ -125,6 +125,13 @@ fn compressionLabel(compression: archive_create.Compression) []const u8 {
     };
 }
 
+fn formatLabel(format: archive_create.Format) []const u8 {
+    return switch (format) {
+        .zip => "ZIP (.zip)",
+        .tar_gz => "TAR.GZ (.tar.gz)",
+    };
+}
+
 fn compressionAt(state: *State, x: f64, y: f64, g: @import("archive_create_dialog.zig").Geometry) bool {
     for (g.compressions, 0..) |rect, index| {
         if (!rect.contains(x, y)) continue;
@@ -162,6 +169,86 @@ fn paintOption(
         .pointer = if (!enabled) .disabled else if (hovered) .hover else .idle,
     });
     layer.finish();
+}
+
+/// Paint a dropdown as an opaque popup containing ordinary menu entries.
+fn paintDropdown(
+    cr: *c.cairo_t,
+    rects: []const header.Rect,
+    labels: []const []const u8,
+    enabled: []const bool,
+    selected: usize,
+    mouse_x: f64,
+    mouse_y: f64,
+) void {
+    if (rects.len == 0 or rects.len != labels.len or rects.len != enabled.len)
+        return;
+
+    const first = rects[0];
+    const last = rects[rects.len - 1];
+    const popup = header.Rect{
+        .x = first.x,
+        .y = first.y,
+        .w = first.w,
+        .h = last.y + last.h - first.y,
+    };
+
+    if (shell_ui.Layer.begin(cr, .{
+        .x = @floatCast(popup.x),
+        .y = @floatCast(popup.y),
+        .w = @floatCast(popup.w),
+        .h = @floatCast(popup.h),
+    })) |begun| {
+        var layer = begun;
+        const palette = ui_theme.shellPalette();
+        layer.renderer.palette = palette;
+
+        var background = palette.bg;
+        background[3] = 1;
+        layer.renderer.fillRect(
+            0,
+            0,
+            @floatCast(popup.w),
+            @floatCast(popup.h),
+            .{
+                .color = background,
+                .radius = palette.radius,
+                .border_width = 1,
+                .border_color = palette.border_hover,
+            },
+        );
+
+        for (rects, labels, enabled, 0..) |rect, label, is_enabled, index| {
+            const local = ui_button.Rect{
+                .x = 0,
+                .y = @floatCast(rect.y - popup.y),
+                .w = @floatCast(rect.w),
+                .h = @floatCast(rect.h),
+            };
+            const local_mouse_x = mouse_x - popup.x;
+            const local_mouse_y = mouse_y - popup.y;
+            const hovered = is_enabled and
+                local_mouse_x >= local.x and
+                local_mouse_x < local.x + local.w and
+                local_mouse_y >= local.y and
+                local_mouse_y < local.y + local.h;
+
+            ui_button.paint(&layer.renderer, local, .{
+                .label = label,
+                .variant = .ghost,
+                .size = .sm,
+            }, .{
+                .pointer = if (!is_enabled)
+                    .disabled
+                else if (hovered)
+                    .hover
+                else
+                    .idle,
+                .selected = index == selected and !hovered,
+            });
+        }
+        layer.finish();
+    }
 }
 
 pub fn render(self: *App, cr: *c.cairo_t) void {
@@ -228,7 +315,6 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
 
     app_draw.setSource(cr, t.fg);
     app_draw.drawText(cr, tr("Compression"), g.compression.x, g.compression_label_y, size, false);
-    const compression_values = [_]archive_create.Compression{ .store, .fast, .normal, .best };
     paintOption(
         cr,
         g.compression,
@@ -268,28 +354,40 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
         switch (dropdown) {
             .format => {
                 const labels = [_][]const u8{ "ZIP (.zip)", "TAR.GZ", "RAR" };
-                for (g.format_options, labels, 0..) |rect, label, index| {
-                    paintOption(
-                        cr,
-                        rect,
-                        label,
-                        index == 0,
-                        index == 0,
-                        rect.contains(self.mouse_x, self.mouse_y),
-                    );
-                }
+                const enabled = [_]bool{ true, false, false };
+                paintDropdown(
+                    cr,
+                    &g.format_options,
+                    &labels,
+                    &enabled,
+                    0,
+                    self.mouse_x,
+                    self.mouse_y,
+                );
             },
             .compression => {
-                for (g.compression_options, compression_values) |rect, value| {
-                    paintOption(
-                        cr,
-                        rect,
-                        compressionLabel(value),
-                        true,
-                        state.compression == value,
-                        rect.contains(self.mouse_x, self.mouse_y),
-                    );
-                }
+                const labels = [_][]const u8{
+                    tr("Store"),
+                    tr("Fast"),
+                    tr("Normal"),
+                    tr("Best"),
+                };
+                const enabled = [_]bool{ true, true, true, true };
+                const selected: usize = switch (state.compression) {
+                    .store => 0,
+                    .fast => 1,
+                    .normal => 2,
+                    .best => 3,
+                };
+                paintDropdown(
+                    cr,
+                    &g.compression_options,
+                    &labels,
+                    &enabled,
+                    selected,
+                    self.mouse_x,
+                    self.mouse_y,
+                );
             },
         }
     }
@@ -313,8 +411,12 @@ pub fn click(self: *App, x: f64, y: f64) void {
             .format => {
                 for (g.format_options, 0..) |rect, index| {
                     if (!rect.contains(x, y)) continue;
-                    // Only ZIP is currently implemented.
-                    if (index == 0) state.open_dropdown = null;
+                    switch (index) {
+                        0 => state.format = .zip,
+                        1 => state.format = .tar_gz,
+                        else => {}, // RAR remains disabled.
+                    }
+                    if (index < 2) state.open_dropdown = null;
                     self.invalidate();
                     return;
                 }

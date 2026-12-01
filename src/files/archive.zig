@@ -41,7 +41,31 @@ fn addElapsed(target: *u64, started: u64) void {
 }
 
 pub fn candidate(path: []const u8) bool {
-    inline for (.{ ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".7z" }) |suffix| {
+    inline for (.{
+        ".zip",
+        ".tar",
+        ".tar.gz",
+        ".tgz",
+        ".tar.bz2",
+        ".tbz2",
+        ".tar.xz",
+        ".txz",
+        ".tar.zst",
+        ".7z",
+        ".iso",
+        ".rar",
+        ".cbr",
+        ".cab",
+        ".lha",
+        ".lzh",
+        ".cpio",
+        ".ar",
+        ".a",
+        ".deb",
+        ".xar",
+        ".warc",
+        ".mtree",
+    }) |suffix| {
         if (std.ascii.endsWithIgnoreCase(path, suffix)) return true;
     }
     return false;
@@ -122,9 +146,10 @@ const Reader = struct {
         _ = a.archive_read_support_filter_bzip2(handle);
         _ = a.archive_read_support_filter_xz(handle);
         _ = a.archive_read_support_filter_zstd(handle);
-        _ = a.archive_read_support_format_zip(handle);
-        _ = a.archive_read_support_format_tar(handle);
-        _ = a.archive_read_support_format_7zip(handle);
+        // Enable every format provided by the linked libarchive build.
+        // Raw data is deliberately excluded: arbitrary files must not
+        // become one-entry archives merely because they can be read.
+        _ = a.archive_read_support_format_all(handle);
         const zpath = try mem.dupeSentinel(u8, path, 0);
         defer mem.free(zpath);
         const fd = c.open(zpath, c.O_RDONLY | c.O_NONBLOCK | c.O_CLOEXEC);

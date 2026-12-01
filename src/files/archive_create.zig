@@ -29,6 +29,11 @@ pub const Compression = enum {
     }
 };
 
+pub const Format = enum {
+    zip,
+    tar_gz,
+};
+
 /// Readable from the coordinator while a worker writes the archive.
 /// Counters measure source bytes, not compressed output bytes.
 pub const Progress = struct {
@@ -389,7 +394,7 @@ fn destinationInsideSource(
             destination_parent[source.len] == '/');
 }
 
-/// Creates a complete ZIP under a private temporary name.
+/// Creates a complete archive under a private temporary name.
 ///
 /// `sources` contains absolute paths. Each root is stored using its basename;
 /// nested paths retain their structure. The destination must not be inside a
@@ -397,10 +402,11 @@ fn destinationInsideSource(
 /// unless publication succeeds.
 ///
 /// This function performs blocking I/O and must never run on the UI thread.
-pub fn createTemporary(
+pub fn createTemporaryFormat(
     allocator: Allocator,
     destination_parent: []const u8,
     sources: []const []const u8,
+    format: Format,
     compression: Compression,
     cancel: *const archive.Cancel,
     progress: ?*Progress,
@@ -493,15 +499,32 @@ pub fn createTemporary(
     const writer = a.archive_write_new() orelse return error.OutOfMemory;
     defer _ = a.archive_write_free(writer);
 
-    if (a.archive_write_set_format_zip(writer) != a.ARCHIVE_OK or
-        a.archive_write_set_format_option(
-            writer,
-            "zip",
-            "compression-level",
-            compression.level(),
-        ) != a.ARCHIVE_OK)
-    {
-        return error.WriteFailed;
+    switch (format) {
+        .zip => {
+            if (a.archive_write_set_format_zip(writer) != a.ARCHIVE_OK or
+                a.archive_write_set_format_option(
+                    writer,
+                    "zip",
+                    "compression-level",
+                    compression.level(),
+                ) != a.ARCHIVE_OK)
+            {
+                return error.WriteFailed;
+            }
+        },
+        .tar_gz => {
+            if (a.archive_write_set_format_pax_restricted(writer) != a.ARCHIVE_OK or
+                a.archive_write_add_filter_gzip(writer) != a.ARCHIVE_OK or
+                a.archive_write_set_filter_option(
+                    writer,
+                    "gzip",
+                    "compression-level",
+                    compression.level(),
+                ) != a.ARCHIVE_OK)
+            {
+                return error.WriteFailed;
+            }
+        },
     }
     if (a.archive_write_open_fd(writer, fd) != a.ARCHIVE_OK)
         return error.WriteFailed;
@@ -546,4 +569,24 @@ pub fn createTemporary(
     try check(cancel);
 
     return allocator.dupe(u8, temp);
+}
+
+/// Backwards-compatible ZIP creation entry point.
+pub fn createTemporary(
+    allocator: Allocator,
+    destination_parent: []const u8,
+    sources: []const []const u8,
+    compression: Compression,
+    cancel: *const archive.Cancel,
+    progress: ?*Progress,
+) ![]u8 {
+    return createTemporaryFormat(
+        allocator,
+        destination_parent,
+        sources,
+        .zip,
+        compression,
+        cancel,
+        progress,
+    );
 }
