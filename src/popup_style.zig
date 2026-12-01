@@ -20,7 +20,7 @@ pub fn configureGlass(effect: *?*glass.Effect, engine: ?*glass.Engine, node: *sn
 pub fn background(r: *ui.paint.Renderer, buf: *PanelBuffer, width: f32, height: f32, tail: f32, tip: f32, top: bool) void {
     const t = r.palette.?;
     var bg = t.popup_bg orelse t.window_bg;
-    if (t.popup_bg == null) bg[3] = 1;
+    if (t.popup_bg == null) bg[3] = if (t.popup_blur) 0.72 else 1;
     const border = t.popup_border orelse t.border_hover;
     // A glass panel uses one rounded footprint, matching the backdrop clip.
     r.fillRect(0, 0, width, height - (if (t.popup_blur) @as(f32, 0) else tail), .{ .color = bg, .radius = t.popup_radius, .border_width = 1, .border_color = border });
