@@ -353,14 +353,18 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     if (state.open_dropdown) |dropdown| {
         switch (dropdown) {
             .format => {
-                const labels = [_][]const u8{ "ZIP (.zip)", "TAR.GZ (.tar.gz)", "RAR" };
-                const enabled = [_]bool{ true, true, false };
+                const labels = [_][]const u8{ "ZIP (.zip)", "TAR.GZ (.tar.gz)" };
+                const enabled = [_]bool{ true, true };
+                const selected: usize = switch (state.format) {
+                    .zip => 0,
+                    .tar_gz => 1,
+                };
                 paintDropdown(
                     cr,
                     &g.format_options,
                     &labels,
                     &enabled,
-                    0,
+                    selected,
                     self.mouse_x,
                     self.mouse_y,
                 );
@@ -414,9 +418,9 @@ pub fn click(self: *App, x: f64, y: f64) void {
                     switch (index) {
                         0 => state.format = .zip,
                         1 => state.format = .tar_gz,
-                        else => {}, // RAR remains disabled.
+                        else => unreachable,
                     }
-                    if (index < 2) state.open_dropdown = null;
+                    state.open_dropdown = null;
                     self.invalidate();
                     return;
                 }
