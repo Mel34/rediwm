@@ -1,4 +1,4 @@
-//! Create Archive window: selection snapshot, ZIP options and submission.
+//! Create Archive window: selection snapshot, format options and submission.
 const std = @import("std");
 const i18n = @import("i18n");
 const tr = i18n.tr;
@@ -54,13 +54,13 @@ fn nameExists(self: *App, name: []const u8) bool {
 }
 
 fn suggestedFilename(self: *App, base: []const u8) ![]u8 {
-    const first = try std.fmt.allocPrint(self.allocator, "{s}.zip", .{base});
+    const first = try std.fmt.allocPrint(self.allocator, "{s}{s}", .{ base, archive_create.Format.zip.extension() });
     if (!nameExists(self, first)) return first;
     self.allocator.free(first);
 
     var suffix: usize = 1;
     while (true) : (suffix += 1) {
-        const candidate = try ops.duplicateName(self.allocator, base, suffix, ".zip");
+        const candidate = try ops.duplicateName(self.allocator, base, suffix, archive_create.Format.zip.extension());
         if (!nameExists(self, candidate)) return candidate;
         self.allocator.free(candidate);
     }
@@ -307,7 +307,7 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     paintOption(
         cr,
         g.format,
-        "ZIP (.zip)",
+        formatLabel(state.format),
         true,
         true,
         g.format.contains(self.mouse_x, self.mouse_y),
@@ -344,7 +344,7 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     }
 
     app_draw.setSource(cr, app_draw.withAlpha(t.fg, 0.62));
-    app_draw.drawEllipsis(cr, tr("Password protection and additional formats are not available yet."), g.panel.x + 20, g.note_y, g.panel.w - 40, shell_ui.statusSize(), false);
+    app_draw.drawEllipsis(cr, tr("Password protection is not available yet."), g.panel.x + 20, g.note_y, g.panel.w - 40, shell_ui.statusSize(), false);
 
     self.renderButton(cr, g.cancel.x, g.cancel.y, g.cancel.w, g.cancel.h, tr("Cancel"), true, 2);
     self.renderButton(cr, g.create.x, g.create.y, g.create.w, g.create.h, tr("Create"), true, 1);
@@ -353,8 +353,8 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     if (state.open_dropdown) |dropdown| {
         switch (dropdown) {
             .format => {
-                const labels = [_][]const u8{ "ZIP (.zip)", "TAR.GZ", "RAR" };
-                const enabled = [_]bool{ true, false, false };
+                const labels = [_][]const u8{ "ZIP (.zip)", "TAR.GZ (.tar.gz)", "RAR" };
+                const enabled = [_]bool{ true, true, false };
                 paintDropdown(
                     cr,
                     &g.format_options,
@@ -469,10 +469,19 @@ pub fn confirm(self: *App) void {
         return;
     }
 
-    const has_zip_extension = entered.len >= 4 and
-        std.ascii.eqlIgnoreCase(entered[entered.len - 4 ..], ".zip");
-    const stem = if (has_zip_extension)
-        entered[0 .. entered.len - 4]
+    const selected_extension = state.format.extension();
+    const has_selected_extension = entered.len >= selected_extension.len and
+        std.ascii.eqlIgnoreCase(entered[entered.len - selected_extension.len ..], selected_extension);
+    const other_extension: ?[]const u8 = if (std.ascii.endsWithIgnoreCase(entered, ".tar.gz"))
+        ".tar.gz"
+    else if (std.ascii.endsWithIgnoreCase(entered, ".zip"))
+        ".zip"
+    else
+        null;
+    const stem = if (has_selected_extension)
+        entered[0 .. entered.len - selected_extension.len]
+    else if (other_extension) |extension|
+        entered[0 .. entered.len - extension.len]
     else
         entered;
     ops.validateFilename(stem) catch {
@@ -480,12 +489,12 @@ pub fn confirm(self: *App) void {
         return;
     };
     if (std.mem.indexOfAny(u8, stem, "\\:") != null or
-        !std.unicode.utf8ValidateSlice(stem) or stem.len + 4 > 255)
+        !std.unicode.utf8ValidateSlice(stem) or stem.len + selected_extension.len > 255)
     {
         self.setStatusNotice(tr("Enter a valid archive name"), true);
         return;
     }
-    const final_name = std.fmt.allocPrint(self.allocator, "{s}.zip", .{stem}) catch return;
+    const final_name = std.fmt.allocPrint(self.allocator, "{s}{s}", .{ stem, selected_extension }) catch return;
     defer self.allocator.free(final_name);
 
     if (app_archives.startCreation(
@@ -493,6 +502,7 @@ pub fn confirm(self: *App) void {
         self.history.current,
         final_name,
         state.paths,
+        state.format,
         state.compression,
     )) self.closeDialog();
 }

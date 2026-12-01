@@ -637,6 +637,7 @@ const ArchiveCreateInput = struct {
     cancel: *archive.Cancel,
     destination: []const u8,
     final_name: []const u8,
+    format: archive_create.Format,
     compression: archive_create.Compression,
     source_count: usize,
     source_bytes: []const u8,
@@ -648,7 +649,7 @@ fn makeArchiveCreateInput(
     cancel: *archive.Cancel,
     details: io_manager.ArchiveCreateOperationDetails,
 ) !io_executor.OwnedPayload {
-    const header_size = @sizeOf(io_manager.JobId) + @sizeOf(usize) + 1 +
+    const header_size = @sizeOf(io_manager.JobId) + @sizeOf(usize) + 2 +
         @sizeOf(usize);
     var size = try std.math.add(usize, header_size, details.destination.len + 1);
     size = try std.math.add(usize, size, details.final_name.len + 1);
@@ -663,9 +664,10 @@ fn makeArchiveCreateInput(
     const cancel_end = job_end + @sizeOf(usize);
     writeArchiveUnsigned(io_manager.JobId, bytes[0..job_end], job_id);
     writeArchiveUnsigned(usize, bytes[job_end..cancel_end], @intFromPtr(cancel));
-    bytes[cancel_end] = @backingInt(details.compression);
+    bytes[cancel_end] = @backingInt(details.format);
+    bytes[cancel_end + 1] = @backingInt(details.compression);
 
-    const count_end = cancel_end + 1 + @sizeOf(usize);
+    const count_end = cancel_end + 2 + @sizeOf(usize);
     writeArchiveUnsigned(
         usize,
         bytes[cancel_end + 1 .. count_end],
@@ -695,7 +697,7 @@ fn parseArchiveCreateInput(
     const bytes = input.slice();
     const job_end = @sizeOf(io_manager.JobId);
     const cancel_end = job_end + @sizeOf(usize);
-    const count_end = cancel_end + 1 + @sizeOf(usize);
+    const count_end = cancel_end + 2 + @sizeOf(usize);
     if (bytes.len < count_end + 3) return error.InvalidArchiveInput;
 
     const cancel_address = readArchiveUnsigned(
@@ -703,7 +705,12 @@ fn parseArchiveCreateInput(
         bytes[job_end..cancel_end],
     );
     if (cancel_address == 0) return error.InvalidArchiveInput;
-    const compression: archive_create.Compression = switch (bytes[cancel_end]) {
+    const format: archive_create.Format = switch (bytes[cancel_end]) {
+        0 => .zip,
+        1 => .tar_gz,
+        else => return error.InvalidArchiveInput,
+    };
+    const compression: archive_create.Compression = switch (bytes[cancel_end + 1]) {
         0 => .store,
         1 => .fast,
         2 => .normal,
@@ -744,6 +751,7 @@ fn parseArchiveCreateInput(
         .cancel = @ptrFromInt(cancel_address),
         .destination = destination,
         .final_name = final_name,
+        .format = format,
         .compression = compression,
         .source_count = source_count,
         .source_bytes = source_bytes,
@@ -1132,10 +1140,11 @@ fn executeArchiveCreate(
         remaining = remaining[end + 1 ..];
     }
 
-    const zip_path = archive_create.createTemporary(
+    const archive_path = archive_create.createTemporaryFormat(
         allocator,
         stage,
         sources.items,
+        input.format,
         input.compression,
         input.cancel,
         null,
@@ -1146,7 +1155,7 @@ fn executeArchiveCreate(
         if (err == error.Cancelled) failure.outcome = .cancelled;
         return failure;
     };
-    allocator.free(zip_path);
+    allocator.free(archive_path);
 
     // The worker has finished writing, not publishing.
     return archiveCompletion(

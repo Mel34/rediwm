@@ -32,6 +32,13 @@ pub const Compression = enum {
 pub const Format = enum {
     zip,
     tar_gz,
+
+    pub fn extension(self: Format) []const u8 {
+        return switch (self) {
+            .zip => ".zip",
+            .tar_gz => ".tar.gz",
+        };
+    }
 };
 
 /// Readable from the coordinator while a worker writes the archive.

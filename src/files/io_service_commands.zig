@@ -127,6 +127,7 @@ pub const ArchiveCreateRequest = struct {
     final_name: []u8,
     sources: [][]u8,
     compression: archive_create.Compression,
+    format: archive_create.Format = .zip,
 
     fn deinit(self: *ArchiveCreateRequest, allocator: std.mem.Allocator) void {
         allocator.free(self.destination);
@@ -285,6 +286,7 @@ pub const OwnedPayload = struct {
         destination: []const u8,
         final_name: []const u8,
         source_paths: []const []const u8,
+        format: archive_create.Format,
         compression: archive_create.Compression,
     ) !*OwnedPayload {
         if (!std.fs.path.isAbsolute(destination) or
@@ -292,8 +294,9 @@ pub const OwnedPayload = struct {
             source_paths.len == 0)
             return error.InvalidArchiveInput;
 
-        if (final_name.len < 5 or
-            !std.mem.endsWith(u8, final_name, ".zip") or
+        const extension = format.extension();
+        if (final_name.len <= extension.len or
+            !std.ascii.eqlIgnoreCase(final_name[final_name.len - extension.len ..], extension) or
             std.mem.eql(u8, final_name, ".") or
             std.mem.eql(u8, final_name, "..") or
             std.mem.indexOfAny(u8, final_name, "/\\\x00:") != null or
@@ -341,6 +344,7 @@ pub const OwnedPayload = struct {
                 .final_name = owned_name,
                 .sources = owned_sources,
                 .compression = compression,
+                .format = format,
             } },
         };
         return payload;

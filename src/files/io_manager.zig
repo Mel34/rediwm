@@ -193,6 +193,7 @@ pub const ArchiveCreateOperationRequest = struct {
     final_name: []const u8,
     sources: []const []const u8,
     compression: archive_create.Compression,
+    format: archive_create.Format = .zip,
 };
 
 /// Immutable Manager-owned input, available only to the current work token.
@@ -203,6 +204,7 @@ const OwnedArchiveCreateOperationRequest = struct {
     final_name: []u8,
     sources: [][]u8,
     compression: archive_create.Compression,
+    format: archive_create.Format,
 
     fn deinit(
         self: *OwnedArchiveCreateOperationRequest,
@@ -1793,6 +1795,7 @@ pub const Manager = struct {
             .final_name = request.final_name,
             .sources = request.sources,
             .compression = request.compression,
+            .format = request.format,
         };
     }
 
@@ -1950,9 +1953,10 @@ pub const Manager = struct {
             request.sources.len == 0)
             return error.InvalidArchiveInput;
 
-        if (request.final_name.len < 5 or
+        const extension = request.format.extension();
+        if (request.final_name.len <= extension.len or
             request.final_name.len > 255 or
-            !std.mem.endsWith(u8, request.final_name, ".zip") or
+            !std.ascii.eqlIgnoreCase(request.final_name[request.final_name.len - extension.len ..], extension) or
             std.mem.indexOfAny(u8, request.final_name, "/\\\x00:") != null or
             !std.unicode.utf8ValidateSlice(request.final_name))
             return error.InvalidArchiveName;
@@ -1998,6 +2002,7 @@ pub const Manager = struct {
             .final_name = final_name,
             .sources = sources,
             .compression = request.compression,
+            .format = request.format,
         };
         return operation_id;
     }

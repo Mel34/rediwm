@@ -117,6 +117,7 @@ pub fn startCreation(
     destination: []const u8,
     final_name: []const u8,
     sources: []const []const u8,
+    format: @import("archive_create.zig").Format,
     compression: @import("archive_create.zig").Compression,
 ) bool {
     const link = &self.service;
@@ -159,6 +160,7 @@ pub fn startCreation(
             destination,
             final_name,
             sources,
+            format,
             compression,
         ) catch {
             self.setStatusNotice(tr("Could not prepare archive creation"), true);

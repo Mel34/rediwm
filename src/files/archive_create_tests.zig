@@ -393,3 +393,52 @@ test "ZIP rejects output directory aliases inside a selected folder" {
     );
     try std.testing.expectEqual(@as(usize, 0), try countPrivate(output));
 }
+
+
+test "TAR.GZ creation writes a readable gzip-compressed tar archive" {
+    var buf: [256]u8 = undefined;
+    const root = try files_tests.makeTestDir(&buf);
+    defer ops.deleteRecursive(allocator, root) catch {};
+
+    const source = try path(root, "notes.txt");
+    defer allocator.free(source);
+    try files_tests.writeTestFile(source, "TAR.GZ payload");
+
+    var cancel: archive.Cancel = .init(false);
+    const filename = try create.createTemporaryFormat(
+        allocator,
+        root,
+        &.{source},
+        .tar_gz,
+        .best,
+        &cancel,
+        null,
+    );
+    defer {
+        unlink(filename);
+        allocator.free(filename);
+    }
+
+    const index = try archive.Index.read(allocator, filename, &cancel);
+    defer {
+        var owned = index;
+        owned.deinit();
+    }
+    try std.testing.expectEqual(@as(usize, 1), index.entries.len);
+    try std.testing.expectEqualStrings("notes.txt", index.entries[0].path);
+    try std.testing.expectEqual(@as(i64, "TAR.GZ payload".len), index.entries[0].bytes);
+
+    const stage = try archive.temporary(allocator, root);
+    defer {
+        ops.deleteRecursive(allocator, stage) catch {};
+        allocator.free(stage);
+    }
+    try archive.extract(allocator, filename, stage, null, &cancel);
+    const restored = try path(stage, "notes.txt");
+    defer allocator.free(restored);
+    var content: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "TAR.GZ payload",
+        try files_tests.readTestFile(restored, &content),
+    );
+}
