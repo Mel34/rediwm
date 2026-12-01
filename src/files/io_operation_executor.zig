@@ -670,7 +670,7 @@ fn makeArchiveCreateInput(
     const count_end = cancel_end + 2 + @sizeOf(usize);
     writeArchiveUnsigned(
         usize,
-        bytes[cancel_end + 1 .. count_end],
+        bytes[cancel_end + 2 .. count_end],
         details.sources.len,
     );
 
