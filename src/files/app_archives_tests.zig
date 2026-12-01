@@ -238,3 +238,45 @@ test "a drag of archive members waits for their staging; Open With holds it" {
     try std.testing.expectEqual(@as(usize, 1), s.app.archive_open_with_leases.items.len);
     if (s.app.dialog) |dialog| try std.testing.expectEqual(@import("app_model.zig").DialogKind.open_with, dialog.kind);
 }
+
+
+test "creating a TAR.GZ archive publishes it through the Files I/O service" {
+    var temp_buffer: [256]u8 = undefined;
+    const temp = try support.makeTempDir(&temp_buffer);
+    defer ops.deleteRecursive(allocator, temp) catch {};
+
+    const source = try support.join(allocator, temp, "notes.txt");
+    defer allocator.free(source);
+    const destination = try support.join(allocator, temp, "destination");
+    defer allocator.free(destination);
+    try support.writeFile(source, "created through the service");
+    try support.makeDirectory(destination);
+
+    var s: ServiceApp = .{};
+    try s.start();
+    defer s.stop();
+
+    try std.testing.expect(@import("app_archives.zig").startCreation(
+        &s.app,
+        destination,
+        "bundle.tar.gz",
+        &.{source},
+        .tar_gz,
+        .normal,
+    ));
+    try s.until(idle);
+    try std.testing.expectEqualStrings("Archive created", s.app.status_notice.?);
+
+    const created = try support.join(allocator, destination, "bundle.tar.gz");
+    defer allocator.free(created);
+    try std.testing.expect(support.pathExists(created));
+
+    var cancel: @import("archive.zig").Cancel = .init(false);
+    const index = try @import("archive.zig").Index.read(allocator, created, &cancel);
+    defer {
+        var owned = index;
+        owned.deinit();
+    }
+    try std.testing.expectEqual(@as(usize, 1), index.entries.len);
+    try std.testing.expectEqualStrings("notes.txt", index.entries[0].path);
+}
