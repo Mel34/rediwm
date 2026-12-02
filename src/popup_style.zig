@@ -19,8 +19,7 @@ pub fn configureGlass(effect: *?*glass.Effect, engine: ?*glass.Engine, node: *sn
 
 pub fn background(r: *ui.paint.Renderer, buf: *PanelBuffer, width: f32, height: f32, tail: f32, tip: f32, top: bool) void {
     const t = r.palette.?;
-    var bg = t.popup_bg orelse t.window_bg;
-    if (t.popup_bg == null) bg[3] = 1;
+    const bg = backgroundColor(t);
     const border = t.popup_border orelse t.border_hover;
     // A glass panel uses one rounded footprint, matching the backdrop clip.
     r.fillRect(0, 0, width, height - (if (t.popup_blur) @as(f32, 0) else tail), .{ .color = bg, .radius = t.popup_radius, .border_width = 1, .border_color = border });
@@ -47,6 +46,27 @@ pub fn background(r: *ui.paint.Renderer, buf: *PanelBuffer, width: f32, height: 
         }
     }
     if (top) buf.flipVertical();
+}
+
+fn backgroundColor(t: ui.theme.Theme) [4]f32 {
+    var bg = t.popup_bg orelse t.window_bg;
+    if (t.popup_bg == null) bg[3] = if (t.popup_blur) 0.72 else 1;
+    return bg;
+}
+
+test "popup glass defaults to translucent backgrounds without overriding theme colors" {
+    var t: ui.theme.Theme = .{ .popup_blur = true };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.72), backgroundColor(t)[3], 0.001);
+
+    t.popup_blur = false;
+    try std.testing.expectApproxEqAbs(@as(f32, 1), backgroundColor(t)[3], 0.001);
+
+    t.popup_blur = true;
+    t.popup_bg = .{ 0.1, 0.2, 0.3, 0.4 };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.4), backgroundColor(t)[3], 0.001);
+
+    t.popup_bg = .{ 0.1, 0.2, 0.3, 1 };
+    try std.testing.expectApproxEqAbs(@as(f32, 1), backgroundColor(t)[3], 0.001);
 }
 
 pub fn cardPalette(t: ui.theme.Theme) ui.theme.Theme {
