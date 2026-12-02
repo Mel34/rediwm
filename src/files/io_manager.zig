@@ -2500,6 +2500,7 @@ pub const Manager = struct {
         if (operation.state != .pending) return;
         _ = dequeueReadyIndex(job, operation_index);
         transitionOperation(job, operation, .failed);
+        operation.clearArchivePassphrases(self.allocator);
         self.propagateUnmetDependencies(job, operation_index);
     }
 
@@ -3810,7 +3811,6 @@ pub const Manager = struct {
     }
 
     fn propagateUnmetDependencies(self: *Manager, job: *Job, failed_index: usize) void {
-        _ = self;
         job.dependency_work_queue.clearRetainingCapacity();
         for (job.operations.items[failed_index].dependents.items) |dependent_index| {
             job.dependency_work_queue.appendAssumeCapacity(dependent_index);
@@ -3823,6 +3823,7 @@ pub const Manager = struct {
             if (operation.state != .pending) continue;
 
             transitionOperation(job, operation, .skipped);
+            operation.clearArchivePassphrases(self.allocator);
             for (operation.dependents.items) |dependent_index| {
                 job.dependency_work_queue.appendAssumeCapacity(dependent_index);
             }
