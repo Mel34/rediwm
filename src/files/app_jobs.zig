@@ -59,8 +59,8 @@ pub const Model = struct {
     }
 };
 
-/// Pause, resume and cancel apply to copies, moves and extractions; a
-/// deletion can only be cancelled.
+/// Pause and resume apply to copy/move jobs. Archive operations are
+/// cancellation-only until their workers implement pause checkpoints.
 pub fn canPause(record: io_service.JobRecord) bool {
     return switch (record.kind) {
         .copy, .move => record.state == .running or record.state == .queued or record.state == .paused or record.state == .waiting,
