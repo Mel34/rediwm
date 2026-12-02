@@ -92,6 +92,25 @@ pub fn message(err: anyerror) []const u8 {
 /// arbitrarily large extractions when the destination has room.
 const min_space_reserve: u64 = 256 * 1024 * 1024;
 const max_space_reserve: u64 = 1024 * 1024 * 1024;
+const max_archive_entries: usize = 250_000;
+const max_archive_path_bytes: usize = 32 * 1024 * 1024;
+
+/// Bounds metadata work independently of decompressed payload bytes. Empty
+/// files and directory-only archives still consume inodes and filesystem
+/// metadata, so the byte budget alone cannot bound their resource use.
+const ArchiveEntryBudget = struct {
+    entries: usize = 0,
+    path_bytes: usize = 0,
+
+    fn account(self: *ArchiveEntryBudget, path_len: usize) !void {
+        self.entries = std.math.add(usize, self.entries, 1) catch
+            return error.ArchiveTooLarge;
+        if (self.entries > max_archive_entries) return error.ArchiveTooLarge;
+        self.path_bytes = std.math.add(usize, self.path_bytes, path_len) catch
+            return error.ArchiveTooLarge;
+        if (self.path_bytes > max_archive_path_bytes) return error.ArchiveTooLarge;
+    }
+};
 
 pub fn reserveForAvailableBytes(available: u64) u64 {
     return @min(max_space_reserve, @max(min_space_reserve, available / 10));
@@ -300,12 +319,12 @@ pub const Index = struct {
         defer reader.close();
         var entries: std.ArrayList(Entry) = .empty;
         var seen: std.StringHashMapUnmanaged(usize) = .empty;
-        var name_bytes: usize = 0;
+        var entry_budget: ArchiveEntryBudget = .{};
         while (try reader.next(cancel)) |entry| {
             const raw = a.archive_entry_pathname(entry) orelse return error.InvalidArchive;
-            name_bytes += std.mem.span(raw).len;
-            if (name_bytes > 32 * 1024 * 1024) return error.ArchiveTooLarge;
-            const name = try normalize(alloc, std.mem.span(raw));
+            const raw_name = std.mem.span(raw);
+            try entry_budget.account(raw_name.len);
+            const name = try normalize(alloc, raw_name);
             if (name.len == 0) {
                 if (a.archive_entry_filetype(entry) != c.S_IFDIR or a.archive_entry_hardlink(entry) != null) return error.UnsupportedArchiveEntry;
                 continue;
@@ -338,7 +357,8 @@ pub const Index = struct {
 pub fn temporary(mem: Allocator, parent: []const u8) ![]u8 {
     const template = try std.fmt.allocPrintSentinel(mem, "{s}/.rediwm-extract-XXXXXX", .{parent}, 0);
     defer mem.free(template);
-    if (c.mkdtemp(template) == null) return error.WriteFailed;
+    if (c.mkdtemp(template) == null)
+        return if (std.c._errno().* == c.ENOSPC) error.InsufficientSpace else error.WriteFailed;
     return mem.dupe(u8, template) catch |err| {
         _ = c.rmdir(template);
         return err;
@@ -624,6 +644,7 @@ fn extractSelected(
     } else null;
     var links: Links = .empty;
     var link_bytes: usize = 0;
+    var entry_budget: ArchiveEntryBudget = .{};
     var found = false;
     while (true) {
         const header_started = if (metrics != null) benchmarkNowNs() else 0;
@@ -639,7 +660,9 @@ fn extractSelected(
         if (a.archive_entry_is_encrypted(entry) > 0 and passphrase == null)
             return error.EncryptedArchive;
         const raw = a.archive_entry_pathname(entry) orelse return error.InvalidArchive;
-        const name = try normalize(mem, std.mem.span(raw));
+        const raw_name = std.mem.span(raw);
+        try entry_budget.account(raw_name.len);
+        const name = try normalize(mem, raw_name);
         defer mem.free(name);
         if (name.len == 0) {
             if (a.archive_entry_filetype(entry) != c.S_IFDIR or a.archive_entry_hardlink(entry) != null) return error.UnsupportedArchiveEntry;
@@ -752,6 +775,18 @@ fn extractSelected(
         defer mem.free(name);
         const target = try mem.dupeSentinel(u8, link.value_ptr.*, 0);
         defer mem.free(target);
-        if (c.symlinkat(target, parent, name) != 0) return error.WriteFailed;
+        if (c.symlinkat(target, parent, name) != 0)
+            return if (std.c._errno().* == c.ENOSPC) error.InsufficientSpace else error.WriteFailed;
     }
+}
+
+
+test "archive entry budget bounds empty entries and aggregate pathname bytes" {
+    var entries: ArchiveEntryBudget = .{};
+    for (0..max_archive_entries) |_| try entries.account(0);
+    try std.testing.expectError(error.ArchiveTooLarge, entries.account(0));
+
+    var names: ArchiveEntryBudget = .{};
+    try names.account(max_archive_path_bytes);
+    try std.testing.expectError(error.ArchiveTooLarge, names.account(1));
 }
