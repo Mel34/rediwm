@@ -16,6 +16,8 @@
 //!   render(*App, *cairo_t)
 //! Optional: handleAxis(*App, dx: f64, dy: f64) for wheel and touchpad scrolling
 //! (surface units, positive dy is down);
+//!   holdFrame(*App) bool to retain the last frame while still polling input;
+//!   takeBell(*App) bool to consume one request for the compositor's bell;
 //!   translateKeysym(*App, *c.xkb_state, u32 keycode, u32 keysym) u32
 //!   for app-specific shortcut lookup on key presses and repeats;
 //!   themeChanged(*App) after a live theme reload (a frame follows anyway);
@@ -30,6 +32,8 @@
 //!   primarySelectionText(*App, Allocator) ![]u8 and pastePrimary(*App, []const u8)
 //!   for primary selection. Pointer handlers set primary_copy_requested or
 //!   primary_paste_requested to publish or paste with that input event;
+//!   fileDropTarget(*App, f64, f64) ?u64 and receiveFileDrop(*App, u64, []const u8) bool
+//!   to accept copy-only URI-list drops at a content position, with a token kept until delivery;
 //!   frameDamage(*App) ui.repaint.Region, called right before each render,
 //!   for partial repaints: what the App draws differently since its previous
 //!   frame (content coordinates, logical pixels; focus changes included;
@@ -61,7 +65,8 @@ const Outputs = @import("window_outputs.zig").Outputs;
 const Pool = @import("window_buffer.zig").Pool;
 const clipboard = @import("window_clipboard.zig");
 const Clipboard = clipboard.Clipboard;
-const clipboard_slots = clipboard.slots;
+const clipboard_slots = clipboard.clipboard_slots;
+pub const clipboard_limit = clipboard.limit;
 const text_input = @import("window_text_input.zig");
 pub const Composition = text_input.Composition;
 pub const Preedit = text_input.Preedit;
@@ -143,6 +148,7 @@ pub fn Host(comptime App: type) type {
         close_button: ui.layout.Widget = .{ .kind = .{ .button = .{ .variant = .chrome, .icon = .close, .label = "" } } },
         chrome_input: ui.input.Dispatcher = .{},
         clipboard: Clipboard = .{},
+        system_bell: ?*xdg.SystemBellV1 = null,
         primary: if (has_primary) clipboard.PrimarySelection else void = if (has_primary) .{} else {},
         text_input: if (has_text_input) text_input.TextInput(App) else void = if (has_text_input) .{} else {},
         clipboard_revision: u64 = 0,
@@ -155,8 +161,10 @@ pub fn Host(comptime App: type) type {
         frame_callback: ?*wl.Callback = null,
 
         const has_clipboard = @hasDecl(App, "pasteText");
+        const has_bell = @hasDecl(App, "takeBell");
+        const has_file_drop = @hasDecl(App, "fileDropTarget") and @hasDecl(App, "receiveFileDrop");
         const has_primary = @hasDecl(App, "primarySelectionText");
-        const primary_slots = if (has_primary) clipboard_slots else 0;
+        const primary_slots = if (has_primary) clipboard.slots else 0;
         const has_tabs = @hasDecl(App, "titlebarTabHandler");
         const has_text_input = @hasDecl(App, "composition");
         const poll_slots = if (@hasDecl(App, "poll_slots")) App.poll_slots else app_poll_slots;
@@ -193,6 +201,7 @@ pub fn Host(comptime App: type) type {
                     const iface = std.mem.span(g.interface);
                     self.cursor_shape.bind(registry, g.name, iface, g.version);
                     if (has_tabs) self.tabs.bind(registry, g.name, iface, g.version);
+                    if (has_bell and std.mem.eql(u8, iface, "xdg_system_bell_v1")) self.system_bell = registry.bind(g.name, xdg.SystemBellV1, 1) catch null;
                     if (std.mem.eql(u8, iface, "wl_compositor")) {
                         self.compositor = registry.bind(g.name, wl.Compositor, @min(g.version, 5)) catch null;
                     } else if (std.mem.eql(u8, iface, "wl_shm")) {
@@ -538,6 +547,16 @@ pub fn Host(comptime App: type) type {
         }
 
         /// Resends the App's title when it changed; a drawn titlebar repaints.
+        fn fileDropTarget(owner: *anyopaque, x: f64, y: f64) ?u64 {
+            const self: *Client = @ptrCast(@alignCast(owner));
+            return self.app.fileDropTarget(x, y - @as(f64, @floatFromInt(self.titlebarHeight())));
+        }
+
+        fn receiveFileDrop(owner: *anyopaque, token: u64, bytes: []const u8) bool {
+            const self: *Client = @ptrCast(@alignCast(owner));
+            return self.app.receiveFileDrop(token, bytes);
+        }
+
         fn syncTitle(self: *Client) void {
             const title = std.mem.span(self.app.getTitle());
             if (self.title) |old| if (std.mem.eql(u8, old, title)) return;
@@ -581,6 +600,7 @@ pub fn Host(comptime App: type) type {
             if (self.frame_callback) |callback| callback.destroy();
             if (self.title) |title| a.free(title);
             self.clipboard.deinit();
+            if (self.system_bell) |bell| bell.destroy();
             if (has_primary) self.primary.deinit();
             if (has_text_input) self.text_input.deinit();
             if (has_tabs) self.tabs.deinit();
@@ -657,6 +677,12 @@ pub fn Host(comptime App: type) type {
             self.xdg_toplevel.setAppId(options.app_id);
             self.syncTitle();
             if (self.seat) |seat| {
+                if (has_file_drop) self.clipboard.drop_handler = .{
+                    .surface = self.surface,
+                    .owner = &self,
+                    .target = fileDropTarget,
+                    .receive = receiveFileDrop,
+                };
                 self.clipboard.setup(seat);
                 if (has_primary) self.primary.setup(seat);
                 if (has_text_input) self.text_input.setup(app, seat, self.surface);
@@ -762,6 +788,11 @@ pub fn Host(comptime App: type) type {
                     self.app.pastePrimary(received.bytes.items);
                 };
                 if (@hasDecl(App, "pollReady")) self.app.pollReady(app_fds[0..app_count]);
+                if (has_bell and self.app.takeBell()) if (self.system_bell) |bell| {
+                    bell.ring(self.surface);
+                    if (self.app.closed) _ = display.flush();
+                };
+                if (has_file_drop) self.clipboard.dispatchDrop();
                 self.repeatDue();
             }
         }

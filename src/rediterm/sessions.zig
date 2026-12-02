@@ -6,6 +6,8 @@ const ui = @import("ui");
 const model = @import("../files/terminal/model.zig");
 const proc = @import("../system_monitor/proc.zig");
 const paint = @import("../files/terminal/paint.zig");
+const directory = @import("directory.zig");
+const command_notice = @import("command_notice.zig");
 const App = @import("app.zig").App;
 const CloseTarget = @import("close_prompt.zig").Target;
 const tc = model.c;
@@ -23,16 +25,19 @@ pub const Tab = struct {
     session: ?*tc.FT = null,
     failure: ?[]const u8 = null,
     hold: bool = false,
+    launch_directory: ?[:0]u8 = null,
     fixed_title: ?[:0]const u8 = null,
     title: [256:0]u8 = @splat(0),
     selection: ?model.Selection = null,
     progress: ui.widgets.progress_ring.Progress = .{},
+    command_notice: command_notice.Tracker = .{},
     hangup_at: ?i64 = null,
     forced: bool = false,
     poll_index: ?usize = null,
 
     pub fn deinit(self: Tab) void {
         if (self.session) |session| tc.ft_free(session);
+        if (self.launch_directory) |path| gpa.free(path);
     }
 
     pub fn name(self: *const Tab) [:0]const u8 {
@@ -54,12 +59,15 @@ pub const Tab = struct {
         return true;
     }
 
-    fn start(self: *Tab, app: *const App, command: App.Command) void {
+    fn start(self: *Tab, app: *App, command: App.Command) void {
         const session = tc.ft_new(app.rows, app.cols) orelse {
             self.failure = "Could not allocate the terminal";
             return;
         };
         self.session = session;
+        tc.ft_sync_enable(session);
+        if (app.osc52_copy) tc.ft_set_osc52(session, @import("osc52.zig").receive, app);
+        tc.ft_set_osc133(session, command_notice.receive, app);
         app.metrics.reportCellPixels(session, app.density);
         paint.applyPalette(session);
         var helper_buf: [4096]u8 = undefined;
@@ -67,7 +75,15 @@ pub const Tab = struct {
             self.failure = "The terminal helper is unavailable";
             return;
         };
-        _ = tc.ft_start_rediterm(session, helper, app.directory, if (command) |argv| @ptrCast(argv) else null);
+        var integration_buf: [4096]u8 = undefined;
+        const integration = shellIntegration(&integration_buf);
+        _ = tc.ft_start_rediterm(session, helper, self.launch_directory orelse app.directory, if (integration) |dir| dir.ptr else null, if (command) |argv| @ptrCast(argv) else null);
+    }
+
+    fn workingDirectory(self: *const Tab, app: *const App, buf: *directory.Buffer) [:0]const u8 {
+        if (self.session) |session| if (directory.current(app.io, session, buf)) |path| return path;
+        if (self.launch_directory) |path| if (directory.usable(app.io, path)) return path;
+        return app.directory;
     }
 
     fn needsConfirmation(self: Tab) bool {
@@ -117,6 +133,15 @@ pub const Tab = struct {
     }
 };
 
+/// `<prefix>/share/rediwm/shell-integration` for the prefix this executable
+/// runs from: the Bash and zsh scripts the PTY helper starts those shells with.
+fn shellIntegration(buf: []u8) ?[:0]const u8 {
+    var exe: [platform.exe.max_path]u8 = undefined;
+    const bin = std.fs.path.dirname(platform.exe.path(&exe) orelse return null) orelse return null;
+    const prefix = std.fs.path.dirname(bin) orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/share/rediwm/shell-integration", .{prefix}, 0) catch null;
+}
+
 pub fn current(self: *App) ?*Tab {
     if (self.tabs.items.len == 0) return null;
     return &self.tabs.items[self.selected];
@@ -139,10 +164,13 @@ pub fn add(self: *App, command: App.Command, hold: bool, title: ?[:0]const u8) v
         if (self.tabs.items.len == 0) self.failure = "Could not allocate the terminal";
         return;
     };
+    var dir_buf: directory.Buffer = undefined;
+    const inherited = if (self.inputTab()) |active| active.workingDirectory(self, &dir_buf) else self.directory;
+    const launch_directory = if (std.mem.eql(u8, inherited, self.directory)) null else gpa.dupeSentinel(u8, inherited, 0) catch null;
     self.leaveTab();
     while (self.next_id == 0 or find(self, self.next_id) != null) self.next_id +%= 1;
     const tab = self.tabs.addOneAssumeCapacity();
-    tab.* = .{ .id = self.next_id, .hold = hold, .fixed_title = title };
+    tab.* = .{ .id = self.next_id, .hold = hold, .fixed_title = title, .launch_directory = launch_directory };
     self.next_id +%= 1;
     tab.start(self, command);
     self.failure = null;
@@ -161,6 +189,23 @@ pub fn selectTab(self: *App, id: u32) void {
     self.leaveTab();
     self.selected = i;
     self.viewChanged();
+}
+
+pub fn cycleTab(self: *App, backwards: bool) void {
+    const tabs = self.tabs.items;
+    if (tabs.len < 2) return;
+    var index = self.selected;
+    for (1..tabs.len) |_| {
+        index = if (backwards) (index + tabs.len - 1) % tabs.len else (index + 1) % tabs.len;
+        if (tabs[index].hangup_at != null) continue;
+        return self.selectTab(tabs[index].id);
+    }
+}
+
+pub fn moveSelectedTab(self: *App, backwards: bool) void {
+    const tab = self.inputTab() orelse return;
+    const index = if (backwards) self.selected -| 1 else self.selected + 1;
+    moveTab(self, tab.id, @intCast(index));
 }
 
 pub fn moveTab(self: *App, id: u32, index: u32) void {
@@ -248,14 +293,18 @@ pub fn pollFds(self: *App, fds: []c.struct_pollfd) usize {
 
 pub fn pollReady(self: *App, fds: []const c.struct_pollfd) void {
     if (fds[0].revents != 0) while (self.children.next() != null) {};
+    const now = nowMs();
+    self.reportTerminalFocus();
     // Wayland may add or move tabs after pollFds. Each session keeps its
     // descriptor offset, and all removals wait until after readiness is read.
     for (self.tabs.items, 0..) |*tab, i| {
         const session = tab.session orelse continue;
+        tc.ft_sync_expire(session, now);
         if (tab.poll_index) |index| {
             const pty = fds[index].revents;
             tc.ft_io(session, pty & (c.POLLIN | c.POLLHUP | c.POLLERR) != 0, pty & c.POLLOUT != 0, fds[index + 1].revents != 0, fds[index + 2].revents != 0);
         }
+        if (tc.ft_take_bell(session)) self.bell_pending = true;
         const report = tc.ft_progress(session);
         const progress: ui.widgets.progress_ring.Progress = if (tc.ft_exited(session))
             .{}
@@ -265,14 +314,17 @@ pub fn pollReady(self: *App, fds: []const c.struct_pollfd) void {
             tab.progress = progress;
             self.damageStrip();
         }
-        if (!tc.ft_changed(session)) continue;
+        if (!tc.ft_changed(session)) {
+            // A completed batch with no damage needs no presentation.
+            if (i == self.selected and !self.dirty) tc.ft_sync_presented(session);
+            continue;
+        }
         if (i == self.selected) {
             self.dirty = true;
             if (self.find_open) self.find_stale = true;
         }
         if (tab.refreshTitle(session)) self.damageStrip();
     }
-    const now = nowMs();
     const phase = ui.widgets.progress_ring.frame(now);
     if (self.spinner_phase != phase) {
         self.spinner_phase = phase;
@@ -289,6 +341,10 @@ pub fn pollReady(self: *App, fds: []const c.struct_pollfd) void {
 
 pub fn timeoutMs(self: *App, now: i64) ?i64 {
     var next = self.selection_drag.deadline;
+    if (self.current()) |tab| if (tab.session) |session| {
+        const deadline = tc.ft_sync_deadline(session);
+        if (deadline != 0) next = @min(next orelse deadline, deadline);
+    };
     if (self.scrollbar_appearance.deadline) |at| next = @min(next orelse at, at);
     if (self.scrollbar_appearance.active) next = @min(next orelse now + 16, now + 16);
     for (self.tabs.items) |tab| if (tab.hangup_at) |at| {

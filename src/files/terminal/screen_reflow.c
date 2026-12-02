@@ -354,19 +354,101 @@ static int resize_with_history(int rows, int cols, VTermStateFields *fields, voi
 static int putglyph_with_link(VTermGlyphInfo *info, VTermPos pos, void *user) {
     VTermScreen *screen=user;
     if (!putglyph(info,pos,user)) return 0;
-    const FT *t=screen->cbdata;
+    FT *t=screen->cbdata;
     ScreenCell *cell=getcell(screen,pos.row,pos.col);
     cell->pen.hyperlink=t->active_link;
+    cell->pen.underline_color=t->underline.color;
+    cell->pen.underline_color_set=t->underline.color_set;
+    cell->pen.underline_pattern=t->underline.pattern;
+    /* A wide glyph's tail keeps its old pen in libvterm: drop a stale mark. */
+    for (int col=0;col<info->width && pos.col+col<screen->cols;col++)
+        getcell(screen,pos.row,pos.col+col)->pen.prompt=0;
+    if (t->prompt_pending && screen->buffer==screen->buffers[BUFIDX_PRIMARY]) {
+        cell->pen.prompt=1;
+        t->prompt_pending=false;
+    }
     return 1;
+}
+
+/* SGR 58/59 from the patched pen.c. NULL follows the text colour again. */
+static FT *pen_terminal(VTermState *state) {
+    VTermScreen *screen=state->vt->screen;
+    return screen ? screen->cbdata : NULL;
+}
+
+void ft_pen_underline_color(VTermState *state, const VTermColor *color) {
+    FT *t=pen_terminal(state);
+    if (!t) return;
+    t->underline.color_set=color!=NULL;
+    if (color) t->underline.color=*color;
+}
+
+void ft_pen_set_underline_pattern(VTermState *state, uint8_t pattern) {
+    FT *t=pen_terminal(state);
+    if (t) t->underline.pattern=pattern;
+}
+
+uint8_t ft_pen_underline_pattern(VTermState *state) {
+    const FT *t=pen_terminal(state);
+    return t ? t->underline.pattern : 0;
+}
+
+/* DECSC/DECRC and the alternate screen save and restore the whole pen. */
+void ft_pen_underline_save(VTermState *state, int save) {
+    FT *t=pen_terminal(state);
+    if (!t) return;
+    if (save) t->saved_underline=t->underline;
+    else t->underline=t->saved_underline;
+}
+
+/* The cells of an absolute buffer line, history or screen. */
+static const ScreenCell *line_cells(const FT *t, int64_t line) {
+    const int64_t row=line-t->line;
+    const struct ft_history *h=&t->history;
+    if (row< -h->count || row>=t->rows) return NULL;
+    return row<0 ? row_cells(h,history_index(h,h->count+(int)row),t->cols) : getcell(t->screen,(int)row,0);
+}
+
+struct ft_underline ft_screen_underline(const FT *t, int64_t line, int col) {
+    const ScreenCell *cells=line_cells(t,line);
+    if (!cells) return (struct ft_underline){0};
+    const ScreenPen *pen=&cells[col].pen;
+    return (struct ft_underline){
+        .color=pen->underline_color,.color_set=pen->underline_color_set,.pattern=pen->underline_pattern,
+    };
+}
+
+static bool line_has_prompt(const FT *t, int64_t line) {
+    const ScreenCell *cells=line_cells(t,line);
+    if (!cells) return false;
+    for (int col=0;col<t->cols;col++) if (cells[col].pen.prompt) return true;
+    return false;
+}
+
+bool ft_scroll_to_prompt(FT *t, bool previous) {
+    if (!t->vt || t->alternate) return false;
+    const int64_t top=t->line-t->offset;
+    int64_t found=t->line;
+    if (previous) {
+        int64_t line=top-1;
+        while (line>=t->line-t->history.count && !line_has_prompt(t,line)) line--;
+        if (line<t->line-t->history.count) return false;
+        found=line;
+    } else {
+        /* A prompt on the live screen cannot reach the top row: stop there. */
+        for (int64_t line=top+1;line<t->line;line++)
+            if (line_has_prompt(t,line)) { found=line; break; }
+    }
+    const int offset=(int)(t->line-found);
+    if (offset==t->offset) return false;
+    ft_scroll(t,offset-t->offset);
+    return true;
 }
 
 const char *ft_link_at(FT *t, int64_t line, int col) {
     if (!t->vt || !t->links || col<0 || col>=t->cols) return NULL;
-    const int64_t row=line-t->line;
-    const struct ft_history *h=&t->history;
-    if (row< -h->count || row>=t->rows) return NULL;
-    const ScreenCell *cells=row<0 ? row_cells(h,history_index(h,h->count+(int)row),t->cols) :
-        getcell(t->screen,(int)row,0);
+    const ScreenCell *cells=line_cells(t,line);
+    if (!cells) return NULL;
     if (cells[col].chars[0]==WIDE_TAIL && col>0) col--;
     return cells[col].chars[0] && cells[col].chars[0]!=WIDE_TAIL && !cells[col].pen.conceal ?
         t->links[cells[col].pen.hyperlink] : NULL;
@@ -387,9 +469,22 @@ void ft_screen_used_links(FT *t, unsigned char used[LINK_SLOTS]) {
         mark_link_ids(row_cells(h,history_index(h,row),screen->cols),screen->cols,used);
 }
 
+bool ft_take_bell(FT *t) {
+    const bool pending=t->bell_pending;
+    t->bell_pending=false;
+    return pending;
+}
+
+static int record_bell(void *user) {
+    VTermScreen *screen=user;
+    FT *t=screen->cbdata;
+    if (t) t->bell_pending=true;
+    return bell(user);
+}
+
 static const VTermStateCallbacks reflow_callbacks={
     .putglyph=putglyph_with_link,.movecursor=movecursor,.scrollrect=scrollrect,.erase=erase,
-    .setpenattr=setpenattr,.settermprop=settermprop,.bell=bell,
+    .setpenattr=setpenattr,.settermprop=settermprop,.bell=record_bell,
     .resize=resize_with_history,.setlineinfo=setlineinfo,.sb_clear=sb_clear,
 };
 

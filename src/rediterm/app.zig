@@ -6,7 +6,10 @@ const shell = ui.cairo;
 const c = @import("c_gfx");
 const sessions = @import("sessions.zig");
 const controls = @import("controls.zig");
+const font_preference = @import("font_preference.zig");
+const menus = @import("menus.zig");
 const close_prompt = @import("close_prompt.zig");
+const osc52 = @import("osc52.zig");
 const model = @import("../files/terminal/model.zig");
 const links = @import("../files/terminal/links.zig");
 const history_bar = @import("../files/terminal/history_bar.zig");
@@ -68,9 +71,8 @@ pub const App = struct {
     strip_in_titlebar: bool = false,
     strip: ui.tab_strip = .{},
     spinner_phase: u5 = 0,
-    menu_open: bool = false,
-    menu_x: f64 = 0,
-    menu_selected: bool = false,
+    menu: menus.Menu = .{},
+    auto_copy_selection: bool = true,
     rows: i32 = 0,
     cols: i32 = 0,
     metrics: paint.Metrics = .{},
@@ -78,6 +80,7 @@ pub const App = struct {
     measured_size: f32 = 0,
     /// Points added to the UI text size. Ctrl+0 clears it.
     font_delta: f32 = 0,
+    font_path: ?[]const u8 = null,
     /// Scrollback search (Ctrl+Shift+F). The query is kept while the bar is closed.
     find_open: bool = false,
     find_query: Editor = .{},
@@ -109,7 +112,11 @@ pub const App = struct {
     preedit_changed: bool = false,
     painted_preedit: ?[2]c_int = null,
     clipboard: std.ArrayList(u8) = .empty,
+    bell_pending: bool = false,
+    osc52_copy: bool = false,
+    osc52: osc52.Copy = .{},
     paste_tab: ?u32 = null,
+    drop_revision: u64 = 0,
     repeat_tab: ?u32 = null,
     selection_drag: selection_input.Drag = .{},
     primary_copy_requested: bool = false,
@@ -142,6 +149,7 @@ pub const App = struct {
         for (self.tabs.items) |tab| tab.deinit();
         self.tabs.deinit(gpa);
         self.clipboard.deinit(gpa);
+        self.osc52.deinit();
         self.preedit.deinit(gpa);
         self.find_query.deinit(gpa);
         self.find_scratch.deinit(gpa);
@@ -168,6 +176,8 @@ pub const App = struct {
     /// Release the old PTY's pointer grab and focus before changing selection.
     pub fn leaveTab(self: *App) void {
         self.cancelDrag();
+        self.drop_revision +%= 1;
+        self.osc52.reset();
         if (self.reported_focus) {
             if (self.current()) |tab| if (tab.session) |session| tc.ft_focus(session, false);
             self.reported_focus = false;
@@ -180,7 +190,7 @@ pub const App = struct {
     }
 
     pub fn viewChanged(self: *App) void {
-        self.menu_open = false;
+        menus.dismiss(self);
         self.wheel = 0;
         self.find_span = null;
         self.find_index = 0;
@@ -202,7 +212,7 @@ pub const App = struct {
         self.suspended = suspended;
         if (suspended) {
             self.cancelDrag();
-            self.menu_open = false;
+            menus.dismiss(self);
             self.resetCaret();
         }
         self.damage = .whole;
@@ -262,11 +272,16 @@ pub const App = struct {
             else => 0,
         };
         const next = paint.zoomDelta(shell.textSize(), self.font_delta, step);
-        if (next == self.font_delta) return;
-        self.font_delta = next;
-        self.layout();
-        self.damage = .whole;
-        self.dirty = true;
+        if (next != self.font_delta) {
+            self.font_delta = next;
+            self.layout();
+            self.damage = .whole;
+            self.dirty = true;
+        } else if (direction != 0) return;
+        // Ctrl+0 also resets the saved default if another window changed it.
+        if (self.font_path) |file| font_preference.save(self.io, file, next) catch |err| {
+            std.log.warn("could not save terminal font preference: {s}", .{@errorName(err)});
+        };
     }
 
     pub fn gridTop(self: *const App) f64 {
@@ -336,14 +351,14 @@ pub const App = struct {
     pub const setPreedit = @import("ime.zig").setPreedit;
 
     pub fn cursorName(self: *App) [*:0]const u8 {
-        if (self.close_dialog.target != null or self.menu_open or self.mouse_y < controls.inset(self) or self.overScrollbar()) return "default";
+        if (self.close_dialog.target != null or self.menu.isOpen() or self.mouse_y < controls.inset(self) or self.overScrollbar()) return "default";
         if (@import("find.zig").cursor(self)) |name| return name;
         var buffer: [links.buffer_size]u8 = undefined;
-        return if (self.linkAt(&buffer) != null) "pointer" else "text";
+        return if (self.ctrl and self.linkAt(&buffer) != null) "pointer" else "text";
     }
 
     pub fn linkAt(self: *App, buffer: *[links.buffer_size]u8) ?[]const u8 {
-        if (!self.ctrl or self.menu_open or !self.pointer_hover or self.mouse_y < self.gridTop() or
+        if (!self.pointer_hover or self.mouse_y < self.gridTop() or
             self.mouse_x < pad or self.mouse_x >= @as(f64, @floatFromInt(self.w - pad - self.scrollbarGutter()))) return null;
         const tab = self.inputTab() orelse return null;
         const session = tab.session orelse return null;
@@ -388,7 +403,7 @@ pub const App = struct {
         const geometry = self.scrollbarGeometry(session);
         const history = if (geometry == null) 0 else tc.ft_history(session);
         const offset = tc.ft_offset(session);
-        const hovered = if (geometry) |bar| self.pointer_hover and !self.menu_open and bar.overThumb(@floatCast(self.mouse_x), @floatCast(self.mouse_y)) else false;
+        const hovered = if (geometry) |bar| self.pointer_hover and !self.menu.isOpen() and bar.overThumb(@floatCast(self.mouse_x), @floatCast(self.mouse_y)) else false;
         const visual = self.scrollbar_appearance.step(now, offset != self.scrollbar_offset, hovered, self.scrollbar_drag.active, geometry != null);
         if (visual or offset != self.scrollbar_offset or history != self.scrollbar_history) {
             const track = self.scrollbarTrack();
@@ -400,18 +415,33 @@ pub const App = struct {
     }
 
     pub fn copySelection(self: *App) void {
-        const tab = self.inputTab() orelse return;
-        const session = tab.session orelse return;
-        const selection = tab.selection orelse return;
-        const bytes = paint.selectionText(gpa, session, selection) catch return;
+        const bytes = self.primarySelectionText(gpa) catch return;
         defer gpa.free(bytes);
+        self.copyText(bytes);
+    }
+
+    pub fn copyText(self: *App, bytes: []const u8) void {
         if (bytes.len == 0) return;
+        self.clipboard.ensureTotalCapacity(gpa, bytes.len) catch return;
         self.clipboard.clearRetainingCapacity();
-        self.clipboard.appendSlice(gpa, bytes) catch return;
-        self.clipboard_revision += 1;
+        self.clipboard.appendSliceAssumeCapacity(bytes);
+        self.clipboard_revision +%= 1;
+    }
+
+    pub fn requestPaste(self: *App) void {
+        const tab = self.inputTab() orelse return;
+        if (!tc.ft_running(tab.session orelse return)) return;
+        self.find_paste = false;
+        self.paste_tab = tab.id;
+        self.paste_requested = true;
     }
     pub fn clipboardText(self: *App) []const u8 {
         return self.clipboard.items;
+    }
+    pub fn takeBell(self: *App) bool {
+        const pending = self.bell_pending;
+        self.bell_pending = false;
+        return pending;
     }
     pub fn primarySelectionText(self: *App, allocator: std.mem.Allocator) ![]u8 {
         const tab = self.inputTab() orelse return &.{};
@@ -428,23 +458,62 @@ pub const App = struct {
         }
         const target = self.paste_tab;
         self.paste_tab = null;
-        self.pasteIntoTab(target, bytes);
+        _ = self.pasteIntoTab(target, bytes);
     }
     pub fn pastePrimary(self: *App, bytes: []const u8) void {
         const target = self.primary_paste_tab;
         self.primary_paste_tab = null;
-        if (self.focused) self.pasteIntoTab(target, bytes);
+        if (self.focused) _ = self.pasteIntoTab(target, bytes);
     }
-    fn pasteIntoTab(self: *App, target: ?u32, bytes: []const u8) void {
-        const tab = self.inputTab() orelse return;
-        if (tab.id != target) return;
-        const session = tab.session orelse return;
-        if (!tc.ft_running(session)) return;
+    fn pasteIntoTab(self: *App, target: ?u32, bytes: []const u8) bool {
+        const tab = self.inputTab() orelse return false;
+        if (tab.id != target) return false;
+        const session = tab.session orelse return false;
+        if (!tc.ft_running(session)) return false;
         // Bracketed paste; control bytes and ESC are dropped by the engine.
-        _ = tc.ft_paste(session, bytes.ptr, bytes.len);
+        const accepted = tc.ft_paste(session, bytes.ptr, bytes.len);
         self.selection_drag.cancel();
         tab.selection = null;
         self.dirty = true;
+        return accepted;
+    }
+
+    fn dropTab(self: *App) ?*sessions.Tab {
+        if (self.closed or self.closing or self.suspended or self.menu.isOpen()) return null;
+        const tab = self.inputTab() orelse return null;
+        if (!tc.ft_running(tab.session orelse return null)) return null;
+        return tab;
+    }
+
+    pub fn fileDropTarget(self: *App, x: f64, y: f64) ?u64 {
+        if (x < 0 or y < 0 or x >= @as(f64, @floatFromInt(self.w)) or y >= @as(f64, @floatFromInt(self.h))) return null;
+        _ = self.dropTab() orelse return null;
+        return self.drop_revision;
+    }
+
+    pub fn receiveFileDrop(self: *App, token: u64, data: []const u8) bool {
+        if (token != self.drop_revision) return false;
+        const tab = self.dropTab() orelse return false;
+        const decoded = @import("../files/clipboard.zig").decodeUris(gpa, data) catch return false;
+        defer decoded.deinit(gpa);
+        if (decoded.paths.len == 0) return false;
+        const quoted = @import("../files/terminal/paths.zig").quotePaths(gpa, decoded.paths) catch return false;
+        defer gpa.free(quoted);
+        return self.pasteIntoTab(tab.id, quoted);
+    }
+
+    pub fn reportTerminalFocus(self: *App) void {
+        const tab = self.current() orelse return;
+        const session = tab.session orelse return;
+        const focus = self.focused and self.inputTab() != null;
+        if (focus == self.reported_focus) return;
+        self.reported_focus = focus;
+        tc.ft_focus(session, focus);
+    }
+
+    pub fn holdFrame(self: *App) bool {
+        const tab = self.current() orelse return false;
+        return tc.ft_sync_deadline(tab.session orelse return false) != 0;
     }
 
     /// The rows the engine changed, the caret's old and new boxes and a
@@ -470,6 +539,7 @@ pub const App = struct {
             self.frame_caret = null;
             return self.withFindBar(region);
         };
+        tc.ft_sync_presented(session);
         var rows: [512]u8 = undefined;
         const count: usize = @intCast(std.math.clamp(tc.ft_rows(session), 0, rows.len));
         if (tc.ft_take_damage(session, &rows, @intCast(count))) region = .whole;
@@ -548,14 +618,8 @@ pub const App = struct {
     }
 
     pub fn render(self: *App, cr: *c.cairo_t) void {
+        self.reportTerminalFocus();
         const tab = self.current();
-        const focus = self.focused and self.inputTab() != null;
-        if (tab) |active| if (active.session) |session| {
-            if (focus != self.reported_focus) {
-                self.reported_focus = focus;
-                tc.ft_focus(session, focus);
-            }
-        };
         var background = paint.background();
         if (self.terminal_opacity) |alpha| background[3] = alpha;
         // Replace pixels inside the damage clip so reused buffers keep the same alpha.
@@ -593,6 +657,7 @@ pub const App = struct {
             shell.drawText(cr, text, pad + 8, self.gridTop() + 8 + shell.textSize(), shell.textSize(), true);
         }
         controls.render(self, cr);
+        menus.render(self, cr);
         self.close_dialog.render(self, cr);
     }
 

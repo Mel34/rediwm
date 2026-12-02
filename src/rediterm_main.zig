@@ -1,6 +1,7 @@
 //! RediTerm, the terminal (`rediwm-terminal`). `src/rediterm/`.
 const std = @import("std");
 const App = @import("rediterm/app.zig").App;
+const font_preference = @import("rediterm/font_preference.zig");
 const gpa = @import("memory").gpa;
 
 const usage =
@@ -12,13 +13,22 @@ const usage =
     \\  --working-directory DIR    Start in DIR
     \\  --title TITLE              Set the window title
     \\  --app-id APP_ID            Set the Wayland application ID
+    \\  --osc52-copy               Allow the focused tab to copy to the clipboard via OSC 52
     \\
-    \\Ctrl+Shift+T / Ctrl+Shift+W: open / close tab
+    \\Ctrl+Shift+T: open a tab in the current directory    Ctrl+Shift+W: close tab
+    \\Ctrl+Page Up / Page Down or Ctrl+Shift+Tab / Ctrl+Tab: previous / next tab
+    \\Alt+1 through Alt+9: select tab by position
+    \\Ctrl+Shift+Page Up / Page Down: move tab left / right
+    \\  (with one tab, these tab keys go to the program)
     \\Ctrl+Shift+C / Ctrl+Shift+V: copy / paste    Shift+Insert: paste
     \\Shift+Page Up / Page Down: scroll history    Shift: select over mouse-aware programs
+    \\Ctrl+Shift+Up / Down: previous / next shell prompt in the history
     \\Ctrl+= / Ctrl+- / Ctrl+0: larger / smaller / UI text size (keypad + - 0 too)
     \\Ctrl+Shift+F: search the scrollback (Enter next, Shift+Enter previous)
     \\Ctrl+click: open a web link
+    \\Shell integration (fish built in; Bash and zsh loaded unless REDITERM_SHELL_INTEGRATION=0):
+    \\  prompt jumps, new tabs in the shell's directory, and a notice when a command
+    \\  of 10 s or longer finishes out of view
     \\
 ;
 
@@ -27,6 +37,7 @@ const Options = struct {
     title: ?[:0]const u8 = null,
     app_id: [:0]const u8 = "rediwm-terminal",
     hold: bool = false,
+    osc52_copy: bool = false,
     command: []const [*:0]const u8 = &.{},
 
     const Value = enum { @"working-directory", title, @"app-id" };
@@ -44,6 +55,10 @@ const Options = struct {
             }
             if (std.mem.eql(u8, arg, "--hold")) {
                 options.hold = true;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--osc52-copy")) {
+                options.osc52_copy = true;
                 continue;
             }
             if (!std.mem.startsWith(u8, arg, "--")) return error.UnexpectedArgument;
@@ -94,6 +109,8 @@ pub fn main(init: std.process.Init) !void {
     else
         init.minimal.environ.getPosix("HOME") orelse "/";
 
+    const font_path = font_preference.path(gpa, init.minimal.environ) catch null;
+    defer if (font_path) |file| gpa.free(file);
     var app: App = .{
         .directory = directory,
         .io = init.io,
@@ -101,6 +118,9 @@ pub fn main(init: std.process.Init) !void {
         .command = if (command) |argv| argv.ptr else null,
         .title = options.title,
         .hold = options.hold,
+        .osc52_copy = options.osc52_copy,
+        .font_path = font_path,
+        .font_delta = if (font_path) |file| font_preference.load(init.io, file) else 0,
     };
     defer app.deinit();
     try @import("app_kit").window.run(App, &app, init, .{

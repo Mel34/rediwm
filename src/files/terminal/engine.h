@@ -7,10 +7,15 @@
 typedef struct ft_terminal FT;
 typedef struct {
     uint32_t chars[6];
-    uint8_t fg[3], bg[3], width;
+    /* ul is the SGR 58 underline colour, set with FT_UNDERLINE_COLOR. */
+    uint8_t fg[3], bg[3], ul[3], width;
     uint16_t attrs;
 } FT_Cell;
-enum { FT_BOLD=1, FT_ITALIC=2, FT_UNDERLINE=4, FT_STRIKE=8, FT_REVERSE=16, FT_CONCEAL=32, FT_BG_DEFAULT=64 };
+/* FT_UNDERLINE marks every underline. Style flags distinguish SGR 4:2
+ * (also SGR 21), 4:3, 4:4 and 4:5 from a single underline. */
+enum { FT_BOLD=1, FT_ITALIC=2, FT_UNDERLINE=4, FT_STRIKE=8, FT_REVERSE=16, FT_CONCEAL=32, FT_BG_DEFAULT=64,
+       FT_UNDERLINE_DOUBLE=128, FT_UNDERLINE_CURLY=256, FT_UNDERLINE_COLOR=512,
+       FT_UNDERLINE_DOTTED=1024, FT_UNDERLINE_DASHED=2048 };
 FT *ft_new(int rows, int cols);
 /* Optional allocator for the engine and libvterm, with max_align_t alignment.
  * Library allocation failure tears down the emulator and reports a failed
@@ -23,8 +28,9 @@ typedef struct {
 FT *ft_new_alloc(int rows, int cols, const FT_Allocator *allocator);
 void ft_free(FT *t);
 int ft_start(FT *t, const char *helper, const char *plugin, const char *directory, bool scope);
-/* RediTerm PTY. Run argv (NULL-terminated, searched in PATH) or the user's shell if NULL. */
-int ft_start_rediterm(FT *t, const char *helper, const char *directory, char *const argv[]);
+/* RediTerm PTY. Run argv (NULL-terminated, searched in PATH) or the user's shell if NULL.
+ * `integration` (NULL for none) holds the Bash and zsh scripts the shell starts with. */
+int ft_start_rediterm(FT *t, const char *helper, const char *directory, const char *integration, char *const argv[]);
 void ft_resize(FT *t, int rows, int cols);
 void ft_feed(FT *t, const char *bytes, size_t len);
 int ft_pty(const FT *t);
@@ -34,6 +40,14 @@ bool ft_wants_write(const FT *t);
 bool ft_wants_request(const FT *t);
 void ft_io(FT *t, bool read_pty, bool write_pty, bool channel, bool exited);
 bool ft_changed(FT *t);
+/* Consume the bell signal. Several BELs read together become one request. */
+bool ft_take_bell(FT *t);
+/* The host retains its last frame until mode 2026 ends or reaches its deadline.
+ * Deadlines are monotonic milliseconds, zero outside a hold. */
+void ft_sync_enable(FT *t);
+int64_t ft_sync_deadline(const FT *t);
+void ft_sync_expire(FT *t, int64_t now_ms);
+void ft_sync_presented(FT *t);
 /* View rows changed since the last call (cells, colours, cursor): sets
  * rows[row] to 1 for each of the first `count` rows, 0 for the rest. Returns
  * true when the whole view must be repainted instead (scrolling through
@@ -42,12 +56,27 @@ bool ft_changed(FT *t);
 bool ft_take_damage(FT *t, unsigned char *rows, int count);
 bool ft_running(const FT *t);
 bool ft_active(const FT *t);
+/* Foreground PTY process group, or 0 when there is none. */
+int ft_foreground_group(const FT *t);
 /* Identify whether a lone session leader is still the shell we launched. */
 int ft_leader_pid(const FT *t);
 bool ft_matches_shell(const FT *t, const char *executable);
 bool ft_exited(const FT *t);
 int ft_exit_status(const FT *t);
 const char *ft_error(const FT *t);
+/* Latest complete OSC 7 URI, or NULL. Borrowed until the next OSC 7. */
+const char *ft_directory_uri(const FT *t);
+typedef void (*FT_OscFragment)(FT *t, void *user, const char *bytes, size_t len, bool initial, bool final);
+/* Optional receiver for raw OSC 52 fragments. No clipboard reads or replies. */
+void ft_set_osc52(FT *t, FT_OscFragment receiver, void *user);
+/* Optional receiver for OSC 133 shell-integration markers. */
+void ft_set_osc133(FT *t, FT_OscFragment receiver, void *user);
+/* OSC 133 prompt starts mark the prompt's first glyph, so marks follow
+ * reflow and scrollback. Jumps need a marked prompt and the normal screen. */
+bool ft_prompt_jumps(const FT *t);
+/* Scrolls so the previous or next marked prompt is the top view row; past
+ * the last one, back to the live screen. False when the view did not move. */
+bool ft_scroll_to_prompt(FT *t, bool previous);
 void ft_close(FT *t, bool force);
 int ft_follow(FT *t, const char *directory);
 const struct ft_status *ft_status(const FT *t);

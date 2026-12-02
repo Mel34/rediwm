@@ -127,6 +127,7 @@ static void allocation_failed(FT *t) {
     while (t->allocations) terminal_free(t->allocations+1,t);
     t->vt=NULL; t->state=NULL; t->screen=NULL;
     t->history=(struct ft_history){0}; t->offset=0;
+    t->sync_active=false;
     t->error="Terminal ran out of memory"; mark_all(t);
     ft_close(t,true);
 }
@@ -141,110 +142,6 @@ static bool enqueue(FT *t, const char *bytes, size_t len) {
 static void output(const char *bytes, size_t len, void *user) { (void)enqueue(user,bytes,len); }
 void ft_reply(FT *t, const char *bytes, size_t len) { if (t && bytes && len) (void)enqueue(t, bytes, len); }
 
-static VTermColor indexed_color(const FT *t, unsigned index) {
-    VTermColor color;
-    if (index<16) {
-        vterm_state_get_palette_color(t->state,(int)index,&color);
-    } else if (index<232) {
-        /* libvterm's built-in table differs from xterm-256color. */
-        static const uint8_t levels[]={0,95,135,175,215,255};
-        index-=16;
-        vterm_color_rgb(&color,levels[index/36],levels[index/6%6],levels[index%6]);
-    } else {
-        uint8_t gray=8+10*(index-232);
-        vterm_color_rgb(&color,gray,gray,gray);
-    }
-    return color;
-}
-
-static void color_reply(FT *t, int command, int index, VTermColor color) {
-    char prefix[16], reply[48];
-    if (index>=0) snprintf(prefix,sizeof prefix,"4;%d",index);
-    else snprintf(prefix,sizeof prefix,"%d",command);
-    int len=snprintf(reply,sizeof reply,"\033]%s;rgb:%04x/%04x/%04x\033\\",prefix,
-        color.rgb.red*257u,color.rgb.green*257u,color.rgb.blue*257u);
-    if (len>0 && (size_t)len<sizeof reply) (void)enqueue(t,reply,(size_t)len);
-}
-
-static int osc_progress(FT *t, VTermStringFragment fragment) {
-    if (fragment.initial) t->progress_len=0;
-    if (fragment.len>sizeof t->progress_input-t->progress_len) {
-        t->progress_len=sizeof t->progress_input;
-        return 1;
-    }
-    if (fragment.len) memcpy(t->progress_input+t->progress_len,fragment.str,fragment.len);
-    t->progress_len+=fragment.len;
-    if (!fragment.final || t->progress_len<3 || t->progress_len==sizeof t->progress_input) return 1;
-
-    const char *s=t->progress_input;
-    if (s[0]!='4' || s[1]!=';' || s[2]<'0' || s[2]>'4') return 1;
-    int state=s[2]-'0', percent=-1;
-    if (t->progress_len>3) {
-        if (s[3]!=';') return 1;
-        for (size_t i=4;i<t->progress_len;i++) {
-            if (s[i]<'0' || s[i]>'9') return 1;
-            percent=(percent<0 ? 0 : percent)*10+s[i]-'0';
-            if (percent>100) percent=100;
-        }
-    }
-    t->progress=(FT_Progress){state, state==0 || state==3 ? -1 : percent};
-    return 1;
-}
-
-static int osc_fallback(int command, VTermStringFragment fragment, void *user) {
-    if (command==8) return ft_osc_link(user,fragment);
-    if (command==9) return osc_progress(user,fragment);
-    if (command!=4 && (command<10 || command>12)) return 0;
-    FT *t=user;
-    if (fragment.initial) t->color_query_len=0;
-    if (t->color_query_len>=sizeof t->color_query ||
-        fragment.len>=sizeof t->color_query-t->color_query_len) {
-        t->color_query_len=sizeof t->color_query;
-        return 1;
-    }
-    if (fragment.len) memcpy(t->color_query+t->color_query_len,fragment.str,fragment.len);
-    t->color_query_len+=fragment.len;
-    if (!fragment.final) return 1;
-
-    /* Report the theme's colors. OSC color setters do not change the theme. */
-    t->color_query[t->color_query_len]=0;
-    char *rest=t->color_query;
-    if (command==4) {
-        char *slot, *spec;
-        while ((slot=strsep(&rest,";")) && (spec=strsep(&rest,";"))) {
-            if (!*slot || strspn(slot,"0123456789")!=strlen(slot) || strcmp(spec,"?")) continue;
-            unsigned long index=strtoul(slot,NULL,10);
-            if (index<256) color_reply(t,4,(int)index,indexed_color(t,(unsigned)index));
-        }
-    } else {
-        VTermColor colors[3];
-        vterm_state_get_default_colors(t->state,&colors[0],&colors[1]);
-        colors[2]=t->cursor_color;
-        for (int slot=command; slot<=12 && rest; slot++) {
-            if (!strcmp(strsep(&rest,";"),"?")) color_reply(t,slot,-1,colors[slot-10]);
-        }
-    }
-    return 1;
-}
-static int apc_fallback(VTermStringFragment fragment, void *user) {
-    return ft_graphics_apc(user, fragment);
-}
-static int csi_fallback(const char *leader, const long args[], int argcount, const char *intermed, char command, void *user) {
-    if (command!='t' || leader || (intermed && *intermed) || argcount<1) return 0;
-    FT *t=user;
-    if (!t->cell_px_w || !t->cell_px_h) return 0;
-    long op=CSI_ARG(args[0]);
-    char buf[64];
-    int n=0, w=t->cols*t->cell_px_w, h=t->rows*t->cell_px_h;
-    if (w>65535) w=65535;
-    if (h>65535) h=65535;
-    if (op==14) n=snprintf(buf,sizeof buf,"\033[4;%d;%dt",h,w);
-    else if (op==16) n=snprintf(buf,sizeof buf,"\033[6;%d;%dt",t->cell_px_h,t->cell_px_w);
-    else return 0;
-    if (n>0 && (size_t)n<sizeof buf) ft_reply(t,buf,(size_t)n);
-    return 1;
-}
-static const VTermStateFallbacks fallbacks={.osc=osc_fallback,.apc=apc_fallback,.csi=csi_fallback};
 
 FT *ft_new(int rows, int cols) {
     return ft_new_alloc(rows,cols,NULL);
@@ -266,7 +163,7 @@ FT *ft_new_alloc(int rows, int cols, const FT_Allocator *allocator) {
     t->screen=vterm_obtain_screen(t->vt);
     vterm_output_set_callback(t->vt,output,t);
     vterm_screen_set_callbacks(t->screen,&callbacks,t);
-    vterm_screen_set_unrecognised_fallbacks(t->screen,&fallbacks,t);
+    vterm_screen_set_unrecognised_fallbacks(t->screen,&ft_sequence_fallbacks,t);
     vterm_screen_enable_altscreen(t->screen,1);
     ft_screen_enable_reflow(t->screen);
     /* One rect per row, so a status line and the prompt stay apart. */
@@ -354,8 +251,8 @@ static int start_shell(FT *t, const char *helper, const char *plugin, const char
 int ft_start(FT *t, const char *helper, const char *plugin, const char *directory, bool scope) {
     return start_shell(t, helper, plugin, directory, scope ? "1" : "0");
 }
-int ft_start_rediterm(FT *t, const char *helper, const char *directory, char *const argv[]) {
-    if (!argv) return start_shell(t, helper, "", directory, "--rediterm");
+int ft_start_rediterm(FT *t, const char *helper, const char *directory, const char *integration, char *const argv[]) {
+    if (!argv) return start_shell(t, helper, integration ? integration : "", directory, "--rediterm");
     if (t->pid) return -1;
 #ifndef __linux__
     (void)helper; (void)directory; (void)argv;
@@ -460,7 +357,7 @@ void ft_io(FT *t, bool read_pty, bool write_pty, bool channel, bool exited) {
             ssize_t n=read(t->master,bytes,sizeof bytes);
             if (n<0 && errno==EINTR) continue;
             if (n<0 && errno==EAGAIN) break;
-            if (n<=0) { close(t->master); t->master=-1; t->eof=true; t->out_len=0; t->changed=true; break; }
+            if (n<=0) { close(t->master); t->master=-1; t->eof=true; t->out_len=0; t->changed=true; t->sync_active=false; break; }
             used+=(size_t)n; ft_feed(t,bytes,(size_t)n);
         }
     }
@@ -477,10 +374,16 @@ void ft_io(FT *t, bool read_pty, bool write_pty, bool channel, bool exited) {
             if (t->process>=0) rediwm_child_close(t->process);
             t->process=-1;
             t->changed=true;
+            t->sync_active=false;
         }
     }
 }
-bool ft_changed(FT *t) { bool changed=t->changed; t->changed=false; return changed; }
+bool ft_changed(FT *t) {
+    if (t->sync_active) return false;
+    bool changed=t->changed;
+    t->changed=false;
+    return changed;
+}
 bool ft_take_damage(FT *t, unsigned char *rows, int count) {
     bool all=t->dirty_all;
     for (int row=0;row<count;row++) rows[row]=row<t->rows && row<GRID_MAX && t->dirty_rows[row];
@@ -488,6 +391,11 @@ bool ft_take_damage(FT *t, unsigned char *rows, int count) {
     return all;
 }
 bool ft_running(const FT *t) { return t->pid>0 && !t->exited; }
+int ft_foreground_group(const FT *t) {
+    if (!ft_running(t) || t->master<0) return 0;
+    pid_t group=tcgetpgrp(t->master);
+    return group>0 ? group : 0;
+}
 /* Whether closing would end work: a foreground job on the PTY, or any other
  * process of the session (background jobs, nested shells, ssh). An idle shell
  * at its prompt is not work. Read from the kernel at the moment of asking, so
@@ -517,6 +425,15 @@ bool ft_matches_shell(const FT *t, const char *executable) {
 bool ft_exited(const FT *t) { return t->exited; }
 int ft_exit_status(const FT *t) { return t->exit_status; }
 const char *ft_error(const FT *t) { return t->error; }
+const char *ft_directory_uri(const FT *t) { return t->directory_uri[0] ? t->directory_uri : NULL; }
+void ft_set_osc52(FT *t, FT_OscFragment receiver, void *user) {
+    t->osc52=receiver;
+    t->osc52_user=user;
+}
+void ft_set_osc133(FT *t, FT_OscFragment receiver, void *user) {
+    t->osc133=receiver;
+    t->osc133_user=user;
+}
 void ft_close(FT *t, bool force) {
     if (t->pid>0 && !t->exited) {
         int signal=force ? SIGKILL : SIGHUP;
@@ -575,6 +492,19 @@ bool ft_cell_at(FT *t, int64_t line_number, int col, FT_Cell *cell) {
     cell->attrs=(source.attrs.bold ? FT_BOLD : 0) | (source.attrs.italic ? FT_ITALIC : 0) |
         (source.attrs.underline ? FT_UNDERLINE : 0) | (source.attrs.strike ? FT_STRIKE : 0) |
         (source.attrs.reverse ? FT_REVERSE : 0) | (source.attrs.conceal ? FT_CONCEAL : 0);
+    if (source.attrs.underline==VTERM_UNDERLINE_DOUBLE) cell->attrs|=FT_UNDERLINE_DOUBLE;
+    else if (source.attrs.underline==VTERM_UNDERLINE_CURLY) cell->attrs|=FT_UNDERLINE_CURLY;
+    if (source.attrs.underline) {
+        struct ft_underline underline=ft_screen_underline(t,line_number,col);
+        if (underline.pattern==4) cell->attrs|=FT_UNDERLINE_DOTTED;
+        else if (underline.pattern==5) cell->attrs|=FT_UNDERLINE_DASHED;
+        if (underline.color_set) {
+            VTermColor color=underline.color;
+            if (VTERM_COLOR_IS_INDEXED(&color)) color=indexed_color(t,color.indexed.idx);
+            cell->attrs|=FT_UNDERLINE_COLOR;
+            cell->ul[0]=color.rgb.red; cell->ul[1]=color.rgb.green; cell->ul[2]=color.rgb.blue;
+        }
+    }
     VTermColor default_fg,default_bg;
     vterm_state_get_default_colors(t->state,&default_fg,&default_bg);
     if (VTERM_COLOR_IS_DEFAULT_FG(&source.fg)) source.fg=default_fg;

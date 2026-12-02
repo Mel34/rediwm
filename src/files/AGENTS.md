@@ -122,15 +122,47 @@ RediTerm (`src/rediterm/`, `rediwm-terminal`) is the same engine in its own
 window: `paint.zig` (cells, cursor, palette, metrics, selection text) serves
 both, and `engine.c`/`child.c` changes reach both. It starts the shell without
 the Bash plugin (no following) or runs `-e` argv through `ft_start_rediterm`.
+Its Bash and zsh load `data/shell-integration/` (installed under
+`share/rediwm/shell-integration`, found from the executable's prefix): Bash
+through `--rcfile` (the script reads `~/.bashrc` first), zsh through a
+`ZDOTDIR` whose `.zshenv` restores the user's own before reading their files.
+They send OSC 133 A/B/C/D and OSC 7; fish does both itself.
+`REDITERM_SHELL_INTEGRATION=0` opts out. The scripts keep `$?` for the user's
+hooks and re-wrap a `PS1` that themes rebuild each prompt
+(`tests/terminal_shell_integration.py`).
 Both set `KITTY_WINDOW_ID=0` for Kitty graphics detection and keep
 `TERM=xterm-256color`. RediTerm shows the OSC 0/2 title (`ft_title`), which
 Files ignores. `tests/terminal.py`.
+New RediTerm tabs use the active tab's OSC 7 local directory, falling back to
+the foreground PTY process group's directory via `system_monitor/proc.zig`.
+OSC 52 forwards raw fragments only to an explicitly installed receiver.
+RediTerm's `--osc52-copy` decodes bounded UTF-8 writes from the focused active
+tab and publishes the clipboard. The Files drawer installs no receiver.
 RediTerm repaints only what changed (`App.frameDamage`): rows from
 `ft_take_damage` (libvterm damage merged per row; the whole view while
 scrolled back), the caret's old and new boxes (so a glide repaints two
 cells) and selection changes. Anything else it draws differently must set
 `App.damage`. Files still repaints on `ft_changed`. Partial repaints are
 checked against a forced full repaint by screenshot, at 1, 1.6 and 2.
+RediTerm opts in to DEC mode 2026. The app kit retains the last surface
+buffer while the active tab holds a batch. PTY parsing and replies continue.
+The first unpresented batch starts a 200 ms deadline, even when later batches
+arrive before the host presents.
+BEL is recorded separately from screen damage. RediTerm consumes that
+signal and asks the compositor to ring its themed system bell.
+OSC 133 A marks the next glyph on the normal screen (`ScreenPen.prompt` in
+`screen.patch`), so marks follow reflow and scrollback; C or D cancels a
+start that drew nothing. Ctrl+Shift+Up/Down (`ft_scroll_to_prompt`) put
+the previous or next mark on the top row and, past the last, return to the
+live screen. Without a mark, or on the alternate screen, the keys go to the
+program (`ft_prompt_jumps`). The fallbacks for sequences libvterm leaves to
+us (colour queries, OSC 7/8/9/52/133, APC, `CSI t`) are in
+`engine_sequences.c`. A new engine C file goes in both `build/support.zig`
+and `tests/files_terminal.py`, which compiles the engine itself.
+RediTerm's tab keys (Alt+1–9, Ctrl+(Shift+)Tab, Ctrl+(Shift+)Page Up/Down)
+belong to the tabs only with two or more; a single tab passes them to its
+program, and Ctrl+Tab is reserved from the compositor's window switcher
+(`client_tabs.reserveCycleShortcut`) only then.
 
 * Poll slots 19–21 are PTY, integration socket and pidfd. Parsing/writes have a
   64 KiB budget per loop; POLLOUT is enabled only with queued work. Hidden
@@ -147,8 +179,9 @@ checked against a forced full repaint by screenshot, at 1, 1.6 and 2.
   session members have been signaled through pidfds and it can be reaped.
 * Cell metrics use the exact shared mono advance at the UI text size. RediTerm
   adds a window zoom in points on that size (Ctrl+= / Ctrl+- / Ctrl+0, one
-  point per step, held with key repeat, reset by Ctrl+0). A theme text-size
-  change keeps the delta. The Files drawer does not zoom. Ctrl+Shift+F searches
+  point per step, held with key repeat, reset by Ctrl+0). New windows restore
+  the saved delta from the RediWM state directory's `terminal-font` file. A theme
+  text-size change keeps the delta. The Files drawer does not zoom. Ctrl+Shift+F searches
   RediTerm's scrollback from a bar over the grid (Enter the next match,
   Shift+Enter the previous); the Files drawer has no find bar, and the bar
   does not resize the grid. Paint non-ASCII/wide cells
@@ -157,6 +190,13 @@ checked against a forced full repaint by screenshot, at 1, 1.6 and 2.
   (`ClipRects`) and snaps cell fills and clips to device pixels
   (`pixelRect`), which keeps the clip a pixel region (a fractional one is a
   slow mask). The test encoder drain exists only with FT_TEST.
+* Underlines: libvterm keeps single, double and curly styles. `pen.patch`
+  adds dotted and dashed (SGR 4:4 and 4:5) and underline colour (58/59),
+  stored in `FT.underline` and saved by DECSC. Putglyph copies these into
+  the patched `ScreenPen`, and `ft_cell` reports the style and optional
+  colour. Neovim sends undercurl and 58 only after DECRQSS `m` answers
+  `4:3`. `paintUnderline` draws in device pixels and anchors each pattern
+  to the grid so split runs and partial repaints keep the same phase.
 * Kitty graphics (`graphics.c`) are the same store in Files and RediTerm.
   Direct `a=T`/`a=p` placements anchor to an absolute line and move the cursor
   unless `C=1`. Native placements use device pixels. Fitted placements use

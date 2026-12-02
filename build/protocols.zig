@@ -20,9 +20,11 @@ pub fn module(b: *std.Build) *std.Build.Module {
     scanner.addSystemProtocol("unstable/primary-selection/primary-selection-unstable-v1.xml");
     scanner.generate("zwp_primary_selection_device_manager_v1", 1);
     scanner.addSystemProtocol("staging/xdg-activation/xdg-activation-v1.xml");
+    scanner.addSystemProtocol("staging/xdg-system-bell/xdg-system-bell-v1.xml");
     scanner.addSystemProtocol("staging/security-context/security-context-v1.xml");
     scanner.generate("wp_security_context_manager_v1", 1);
     scanner.generate("xdg_activation_v1", 1);
+    scanner.generate("xdg_system_bell_v1", 1);
     scanner.addCustomProtocol(b.path("protocol/wlr-layer-shell-unstable-v1.xml"));
     scanner.generate("zwlr_layer_shell_v1", 5);
     scanner.addSystemProtocol("stable/tablet/tablet-v2.xml");
@@ -72,7 +74,7 @@ pub fn module(b: *std.Build) *std.Build.Module {
     scanner.generate("wp_color_manager_v1", 2);
     scanner.generate("zxdg_decoration_manager_v1", 1);
     scanner.generate("org_kde_kwin_server_decoration_manager", 1);
-    scanner.generate("rediwm_titlebar_tabs_manager_v1", 3);
+    scanner.generate("rediwm_titlebar_tabs_manager_v1", 4);
     scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
     scanner.generate("zwp_pointer_gestures_v1", 3);
     scanner.generate("zxdg_output_manager_v1", 3);
