@@ -310,6 +310,7 @@ pub const DialogKind = enum {
     /// "Commit changes" (`git_commit_dialog.zig`).
     git_commit,
     create_archive,
+    archive_password,
 };
 
 pub const Dialog = struct {
@@ -335,6 +336,7 @@ pub const Dialog = struct {
     trash_properties: ?trash_properties.State = null,
     git_commit: ?@import("git_commit_dialog.zig").State = null,
     archive_create: ?archive_create_dialog.State = null,
+    archive_password: ?@import("archive_password_dialog.zig").State = null,
     /// `git_switch`: the files that would come along.
     git_changed: usize = 0,
 };

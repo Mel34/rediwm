@@ -144,6 +144,7 @@ pub fn stepService(self: *App) void {
         finishDeletion(self, deletion.kind, record);
     }
     app_requests.takeReplies(self);
+    @import("app_archives.zig").openPendingPasswordDialog(self);
     app_ghosts.updateWatches(self);
     app_ghosts.takeViews(self);
     app_transfers.checkConflicts(self);

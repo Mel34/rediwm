@@ -78,6 +78,7 @@ pub fn closeDialog(self: *App) void {
             commit.deinit();
         }
         if (dlg.archive_create) |*archive| archive.deinit();
+        if (dlg.archive_password) |*password| password.deinit();
         self.dialog = null;
         self.open_with_archive_paths = false;
         self.invalidate();
@@ -538,6 +539,10 @@ pub fn handleDialogKey(self: *App, sym: u32, utf8: []const u8) void {
     }
     if (dlg.kind == .create_archive) {
         @import("app_archive_create.zig").handleKey(self, sym, utf8);
+        return;
+    }
+    if (dlg.kind == .archive_password) {
+        @import("archive_password_dialog.zig").handleKey(self, sym, utf8);
         return;
     }
     if (dlg.kind == .quit_jobs) {

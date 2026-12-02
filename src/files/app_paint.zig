@@ -681,6 +681,10 @@ pub fn renderDialog(self: *App, cr: *c.cairo_t) void {
         @import("app_archive_create.zig").render(self, cr);
         return;
     }
+    if (dlg.kind == .archive_password) {
+        @import("archive_password_dialog.zig").render(self, cr);
+        return;
+    }
     if (self.renameCard()) |card| {
         self.renderRenameCard(cr, card);
         return;
