@@ -322,6 +322,7 @@ test "encrypted extraction prompts only for authentication and retries passwords
 
     try std.testing.expect(app_archives.startExtraction(&s.app, encrypted, destination, &.{}));
     try s.until(passwordDialogShown);
+    try std.testing.expectEqual(@as(usize, 0), try countEntries(destination));
     const first_tag = s.app.dialog.?.archive_password.?.archive_tag;
     try std.testing.expect(app_archives.retryWithPassphrase(
         &s.app,
@@ -331,6 +332,7 @@ test "encrypted extraction prompts only for authentication and retries passwords
     s.app.closeDialog();
 
     try s.until(passwordDialogShown);
+    try std.testing.expectEqual(@as(usize, 0), try countEntries(destination));
     try std.testing.expect(s.app.dialog.?.archive_password.?.retrying_wrong_password);
     const second_tag = s.app.dialog.?.archive_password.?.archive_tag;
     try std.testing.expect(app_archives.retryWithPassphrase(
