@@ -36,10 +36,10 @@ The hardening work is maintained on `fix/files-archive-space-budget`. This repor
 - **Cancellation semantics:** the worker checks cancellation between archive reads and bounded output writes. The coordinator waits for staging scans before cleanup, and already-published entries are not rolled back if cancellation arrives during publication. This matches the transfer model but should be documented as partial-publication semantics.
 - **External interoperability:** AES-256 ZIP compatibility with 7-Zip or another independent implementation remains unverified. Internal libarchive round-trips are not sufficient evidence.
 - **Crash recovery:** cleanup retries are retained in coordinator memory. A process crash can leave private `.rediwm-extract-*` staging directories behind; startup sweeping is still a separate recovery task. The directories are created privately, but this is not equivalent to crash-proof cleanup.
-- **Final validation:** rerun the complete Files suite, full project suite, Debug build and ReleaseSafe build after the latest audit fixes. Then review the resulting diff before merging.
+- **Final validation:** Files suite (826 passed, 5 skipped, 0 failed), full project build and ReleaseSafe build passed on the latest audit revision. The full project test suite and a separate Debug build were not part of this validation run.
 
 ## Current assessment
 
 This branch closes the identified staging-ownership gap: extraction and archive-creation failures after staging exists now transfer the path to coordinator-owned cleanup instead of discarding it after a best-effort worker deletion. It also aligns libarchive reader initialization-failure teardown with normal close ordering and enforces the password boundary at the reader API.
 
-The latest audit fixes are code-reviewed but have not yet been compiled or tested. The Files suite, full project suite, Debug/ReleaseSafe builds and independent AES-256 ZIP interoperability validation must be rerun before release sign-off. This report is not a final security sign-off.
+The latest audit revision was validated on the target Arch environment: `zig build test-files` passed (826 passed, 5 skipped, 0 failed), followed by successful `zig build` and `zig build -Doptimize=ReleaseSafe`. Independent AES-256 ZIP interoperability with 7-Zip was not performed, and this report is not a claim of external interoperability or a complete security certification.
