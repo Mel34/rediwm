@@ -557,9 +557,9 @@ pub fn createTemporaryFormatWithPassphrase(
                 return error.WriteFailed;
             }
             if (passphrase_z) |value| {
-                if (a.archive_write_set_options(writer, "zip:encryption=aes256") != a.ARCHIVE_OK or
-                    a.archive_write_set_passphrase(writer, value.ptr) != a.ARCHIVE_OK or
-                    a.archive_write_set_options(writer, "zip:experimental") != a.ARCHIVE_OK)
+                if (a.archive_write_set_options(writer, "zip:experimental") != a.ARCHIVE_OK or
+                    a.archive_write_set_options(writer, "zip:encryption=aes256") != a.ARCHIVE_OK or
+                    a.archive_write_set_passphrase(writer, value.ptr) != a.ARCHIVE_OK)
                 {
                     return error.EncryptionUnavailable;
                 }
