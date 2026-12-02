@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const archive_authentication_result = "RDAUTH1";
 const c = @import("c.zig").api;
 const io_manager = @import("io_manager.zig");
 const io_executor = @import("io_executor.zig");
@@ -1155,6 +1156,22 @@ fn executeArchive(
             input.cancel,
         );
     extraction catch |err| {
+        if (err == error.EncryptedArchive or err == error.InvalidPassphrase) {
+            // Authentication failures may occur after earlier unencrypted
+            // members were staged. Never retain or publish partial contents.
+            ops.deleteRecursive(allocator, stage) catch
+                return archiveCompletion(
+                    item,
+                    .failed,
+                    .{ .allocator = allocator, .bytes = stage },
+                );
+            allocator.free(stage);
+            const marker = io_executor.OwnedPayload.copy(
+                allocator,
+                archive_authentication_result,
+            ) catch return failWork(item);
+            return archiveCompletion(item, .failed, marker);
+        }
         const outcome: io_manager.WorkResult =
             if (err == error.Cancelled) .cancelled else .failed;
         return archiveCompletion(
@@ -1342,6 +1359,19 @@ fn complete(
                     .ledger_handle = ledger_handle,
                 };
                 context.archive_staging.putAssumeCapacity(key, lease);
+            } else if (outcome == .failed) {
+                if (result) |payload| {
+                    if (std.mem.eql(u8, payload.slice(), archive_authentication_result)) {
+                        _ = context.manager.setJobErrorCode(
+                            token.job_id,
+                            @intFromEnum(@import("io_coordinator_codes.zig").RejectionCode.archive_authentication_required),
+                        );
+                        var owned = payload;
+                        owned.deinit();
+                        return;
+                    }
+                }
+                discardArchiveResult(context.allocator, result);
             } else {
                 discardArchiveResult(context.allocator, result);
             }
