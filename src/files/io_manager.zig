@@ -357,6 +357,23 @@ const Operation = struct {
     ready_next: ?usize = null,
     ready_queued: bool = false,
 
+    fn clearArchivePassphrases(self: *Operation, allocator: Allocator) void {
+        if (self.archive_request) |*request| {
+            if (request.passphrase) |value| {
+                std.crypto.secureZero(u8, value);
+                allocator.free(value);
+                request.passphrase = null;
+            }
+        }
+        if (self.archive_create_request) |*request| {
+            if (request.passphrase) |value| {
+                std.crypto.secureZero(u8, value);
+                allocator.free(value);
+                request.passphrase = null;
+            }
+        }
+    }
+
     fn deinit(self: *Operation, allocator: Allocator) void {
         if (self.destination_override) |path| allocator.free(path);
         if (self.archive_request) |*request| request.deinit(allocator);
@@ -3079,6 +3096,7 @@ pub const Manager = struct {
                 !operation.state.isTerminal())
             {
                 transitionOperation(job, operation, .cancelled);
+                operation.clearArchivePassphrases(self.allocator);
             }
             operation.ready_previous = null;
             operation.ready_next = null;
@@ -3476,6 +3494,7 @@ pub const Manager = struct {
                 operation,
                 if (result == .completed) .completed else .cancelled,
             );
+            operation.clearArchivePassphrases(self.allocator);
             // Other workers still own their Operations. Keep the Job
             // nonterminal until every in-flight result has been reconciled.
             if (job.operation_state_counts[@backingInt(OperationState.running)] == 0) {
@@ -3497,6 +3516,10 @@ pub const Manager = struct {
             .cancelled => .cancelled,
         };
         transitionOperation(job, operation, next_state);
+        // Archive credentials are needed only while a worker may still be
+        // executing or yielding. Waiting publication barriers and terminal
+        // operations never need the password again.
+        if (next_state != .pending) operation.clearArchivePassphrases(self.allocator);
         if (result == .completed and operation.kind == .copy_file) {
             setOperationBytes(job, operation, operation.progress_total_bytes);
         }

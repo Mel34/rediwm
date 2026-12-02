@@ -519,6 +519,55 @@ test "archive operations own request paths and expose current job-level details"
     try std.testing.expect(manager.archiveOperationDetails(token) == null);
 }
 
+test "archive passphrases survive yields but are scrubbed at the waiting barrier" {
+    const allocator = std.testing.allocator;
+    var manager = io_manager.Manager.init(allocator);
+    defer manager.deinit();
+
+    const extract_job = try manager.createJob(null);
+    _ = try manager.addArchiveOperation(extract_job, .archive_extract, .{
+        .source_path = "/tmp/encrypted.zip",
+        .staging_parent = "/tmp",
+        .passphrase = "extract-secret",
+    });
+    try manager.queueJob(extract_job);
+    const first = manager.dispatchNext().?;
+    try std.testing.expectEqualStrings(
+        "extract-secret",
+        manager.archiveOperationDetails(first).?.passphrase.?,
+    );
+    try std.testing.expect(manager.completeWork(first, .yielded));
+    const resumed = manager.dispatchNext().?;
+    try std.testing.expectEqual(first.operation_id, resumed.operation_id);
+    try std.testing.expectEqualStrings(
+        "extract-secret",
+        manager.archiveOperationDetails(resumed).?.passphrase.?,
+    );
+    try std.testing.expect(manager.completeWork(resumed, .waiting));
+    try std.testing.expect(manager.archiveOperationDetails(resumed) != null);
+    try std.testing.expect(manager.archiveOperationDetails(resumed).?.passphrase == null);
+
+    const create_job = try manager.createJob(null);
+    _ = try manager.addArchiveCreateOperation(create_job, .{
+        .destination = "/tmp",
+        .final_name = "Protected.zip",
+        .sources = &.{"/tmp/source.txt"},
+        .compression = .normal,
+        .format = .zip,
+        .passphrase = "create-secret",
+    });
+    try manager.setDestinationDirectory(create_job, "/tmp");
+    try manager.queueJob(create_job);
+    const create_token = manager.dispatchNext().?;
+    try std.testing.expectEqualStrings(
+        "create-secret",
+        manager.archiveCreateOperationDetails(create_token).?.passphrase.?,
+    );
+    try std.testing.expect(manager.completeWork(create_token, .waiting));
+    try std.testing.expect(manager.archiveCreateOperationDetails(create_token) != null);
+    try std.testing.expect(manager.archiveCreateOperationDetails(create_token).?.passphrase == null);
+}
+
 test "archive operations own and normalize selected member paths" {
     const allocator = std.testing.allocator;
     var manager = io_manager.Manager.init(allocator);
