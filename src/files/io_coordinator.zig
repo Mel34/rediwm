@@ -652,8 +652,10 @@ pub const Coordinator = struct {
             var next = entry.record;
             applySummary(&next, summary);
             if (next.state == .failed) {
-                if (manager.groupDestination(summary.id)) |state|
-                    next.error_code = state.error_code.load(.acquire);
+                if (manager.groupDestination(summary.id)) |state| {
+                    const code = state.error_code.load(.acquire);
+                    if (code != 0) next.error_code = code;
+                }
             }
             next.borrow_count = @intCast(@min(self.runtime.resource_ledger.jobBorrowCount(summary.id), 255));
             next.pending_conflict = if (head) |conflict|
@@ -744,6 +746,7 @@ fn earliest(current: ?i64, candidate: i64) i64 {
 
 fn applySummary(record: *io_service.JobRecord, summary: io_manager.JobSummary) void {
     record.state = recordState(summary.state);
+    record.error_code = summary.error_code;
     // A cancel request never goes back; it may also come from the
     // coordinator for a job still being prepared.
     record.cancel_requested = record.cancel_requested or summary.cancel_requested;
