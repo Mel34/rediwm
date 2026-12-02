@@ -4420,3 +4420,18 @@ test "dynamic dependency propagation grows its work queue" {
     }
     try std.testing.expectEqual(JobState.failed, manager.jobState(job_id).?);
 }
+
+test "archive extraction operations reject pause requests" {
+    const allocator = std.testing.allocator;
+    var manager = Manager.init(allocator);
+    defer manager.deinit();
+
+    const job = try manager.createJob(null);
+    _ = try manager.addArchiveOperation(job, .archive_extract, .{
+        .source_path = "/tmp/archive.zip",
+        .staging_parent = "/tmp",
+    });
+    try manager.queueJob(job);
+
+    try std.testing.expectError(error.InvalidJobState, manager.pauseJob(job));
+}
