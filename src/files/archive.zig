@@ -79,12 +79,62 @@ pub fn message(err: anyerror) []const u8 {
         error.UnsafeArchivePath => tr("Archive contains an unsafe path"),
         error.UnsupportedArchiveEntry => tr("Archive contains unsupported links or special files"),
         error.ArchiveTooLarge => tr("Archive has too many entries"),
+        error.InsufficientSpace => tr("Not enough free disk space to safely extract this archive"),
         error.OpenArchiveFailed => tr("Could not open archive"),
         error.InvalidArchive => tr("Archive is corrupt or unsupported"),
         error.WriteFailed => tr("Could not write extracted file (check space and permissions)"),
         error.MemberNotFound => tr("File no longer exists in the archive"),
         else => tr("Could not extract archive"),
     };
+}
+
+/// Keep free space available for the rest of the desktop while allowing
+/// arbitrarily large extractions when the destination has room.
+const min_space_reserve: u64 = 256 * 1024 * 1024;
+const max_space_reserve: u64 = 1024 * 1024 * 1024;
+
+pub fn reserveForAvailableBytes(available: u64) u64 {
+    return @min(max_space_reserve, @max(min_space_reserve, available / 10));
+}
+
+const ExtractionBudget = struct {
+    destination_fd: c_int,
+    reserve: u64,
+    remaining: u64,
+
+    fn init(destination_fd: c_int, test_limit: ?u64) !ExtractionBudget {
+        const available = try availableBytes(destination_fd);
+        const reserve = reserveForAvailableBytes(available);
+        if (available <= reserve) return error.InsufficientSpace;
+        return .{
+            .destination_fd = destination_fd,
+            .reserve = reserve,
+            .remaining = @min(available - reserve, test_limit orelse std.math.maxInt(u64)),
+        };
+    }
+
+    /// Recheck the destination filesystem before every write. This accounts
+    /// for unrelated processes consuming space during extraction as well as
+    /// our own cumulative decompressed output.
+    fn ensure(self: *ExtractionBudget, amount: u64) !void {
+        if (amount > self.remaining) return error.InsufficientSpace;
+        const available = try availableBytes(self.destination_fd);
+        if (available <= self.reserve or amount > available - self.reserve)
+            return error.InsufficientSpace;
+    }
+
+    fn consume(self: *ExtractionBudget, amount: u64) void {
+        std.debug.assert(amount <= self.remaining);
+        self.remaining -= amount;
+    }
+};
+
+fn availableBytes(fd: c_int) !u64 {
+    var stats: c.struct_statvfs = undefined;
+    if (c.fstatvfs(fd, &stats) != 0) return error.DiskSpaceQueryFailed;
+    const blocks: u64 = @intCast(stats.f_bavail);
+    const fragment_size: u64 = @intCast(if (stats.f_frsize != 0) stats.f_frsize else stats.f_bsize);
+    return std.math.mul(u64, blocks, fragment_size) catch std.math.maxInt(u64);
 }
 
 fn check(cancel: *const Cancel) !void {
@@ -437,7 +487,7 @@ fn resolveLink(mem: Allocator, links: *const Links, path: []const u8, resolved: 
 /// Destination must be a private, newly created staging directory. Publication
 /// into the user's folder is handled by the service's no-overwrite transfer path.
 pub fn extract(mem: Allocator, path: []const u8, destination: []const u8, member: ?[]const u8, cancel: *const Cancel) !void {
-    return extractSelected(mem, path, destination, null, member, cancel, null, null, directory_fd_cache_max);
+    return extractSelected(mem, path, destination, null, member, cancel, null, null, directory_fd_cache_max, null);
 }
 
 /// Extracts an archive with a caller-supplied passphrase. The reader owns and
@@ -450,7 +500,7 @@ pub fn extractWithPassphrase(
     passphrase: []const u8,
     cancel: *const Cancel,
 ) !void {
-    return extractSelected(mem, path, destination, null, member, cancel, passphrase, null, directory_fd_cache_max);
+    return extractSelected(mem, path, destination, null, member, cancel, passphrase, null, directory_fd_cache_max, null);
 }
 
 /// Benchmark-only entry point for comparing bounded directory cache sizes.
@@ -461,7 +511,7 @@ pub fn extractWithCacheCapacity(
     cancel: *const Cancel,
     capacity: usize,
 ) !void {
-    return extractSelected(mem, path, destination, null, null, cancel, null, null, capacity);
+    return extractSelected(mem, path, destination, null, null, cancel, null, null, capacity, null);
 }
 
 /// Benchmark-only entry point. Normal callers should use extract().
@@ -473,7 +523,7 @@ pub fn extractMeasured(
     metrics: *ExtractMetrics,
 ) !void {
     metrics.* = .{};
-    return extractSelected(mem, path, destination, null, null, cancel, null, metrics, directory_fd_cache_max);
+    return extractSelected(mem, path, destination, null, null, cancel, null, metrics, directory_fd_cache_max, null);
 }
 
 /// Benchmark-only measured extraction with an explicit directory cache size.
@@ -486,7 +536,7 @@ pub fn extractMeasuredWithCacheCapacity(
     capacity: usize,
 ) !void {
     metrics.* = .{};
-    return extractSelected(mem, path, destination, null, null, cancel, null, metrics, capacity);
+    return extractSelected(mem, path, destination, null, null, cancel, null, metrics, capacity, null);
 }
 
 /// Extract selected files and directory subtrees into a private staging
@@ -494,7 +544,7 @@ pub fn extractMeasuredWithCacheCapacity(
 /// special files inside selected subtrees are rejected.
 pub fn extractMembers(mem: Allocator, path: []const u8, destination: []const u8, members: []const []const u8, cancel: *const Cancel) !void {
     if (members.len == 0) return error.MemberNotFound;
-    return extractSelected(mem, path, destination, members, null, cancel, null, null, directory_fd_cache_max);
+    return extractSelected(mem, path, destination, members, null, cancel, null, null, directory_fd_cache_max, null);
 }
 
 /// Extracts selected archive members with a caller-supplied passphrase.
@@ -507,7 +557,19 @@ pub fn extractMembersWithPassphrase(
     cancel: *const Cancel,
 ) !void {
     if (members.len == 0) return error.MemberNotFound;
-    return extractSelected(mem, path, destination, members, null, cancel, passphrase, null, directory_fd_cache_max);
+    return extractSelected(mem, path, destination, members, null, cancel, passphrase, null, directory_fd_cache_max, null);
+}
+
+
+/// Deterministic byte-budget entry point for extraction regression tests.
+pub fn extractWithByteBudgetForTesting(
+    mem: Allocator,
+    path: []const u8,
+    destination: []const u8,
+    cancel: *const Cancel,
+    byte_limit: u64,
+) !void {
+    return extractSelected(mem, path, destination, null, null, cancel, null, null, directory_fd_cache_max, byte_limit);
 }
 
 fn extractSelected(
@@ -520,6 +582,7 @@ fn extractSelected(
     passphrase: ?[]const u8,
     metrics: ?*ExtractMetrics,
     cache_capacity: usize,
+    test_byte_limit: ?u64,
 ) !void {
     if (cache_capacity == 0 or cache_capacity > directory_fd_cache_max)
         return error.InvalidDirectoryCacheCapacity;
@@ -530,6 +593,7 @@ fn extractSelected(
     const root = c.open(zdest, c.O_RDONLY | c.O_DIRECTORY | c.O_NOFOLLOW | c.O_CLOEXEC);
     if (root < 0) return error.WriteFailed;
     defer _ = c.close(root);
+    var budget = try ExtractionBudget.init(root, test_byte_limit);
     var directory_cache = DirectoryFdCache{
         .allocator = mem,
         .root = root,
@@ -637,9 +701,12 @@ fn extractSelected(
             var offset: usize = 0;
             while (offset < @as(usize, @intCast(n))) {
                 try check(cancel);
-                const written = c.write(fd, buffer[offset..].ptr, @as(usize, @intCast(n)) - offset);
+                const pending: usize = @as(usize, @intCast(n)) - offset;
+                try budget.ensure(@intCast(pending));
+                const written = c.write(fd, buffer[offset..].ptr, pending);
                 if (written < 0 and std.posix.errno(written) == .INTR) continue;
                 if (written <= 0) return error.WriteFailed;
+                budget.consume(@intCast(written));
                 offset += @intCast(written);
             }
         }

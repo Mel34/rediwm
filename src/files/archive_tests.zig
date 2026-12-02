@@ -562,3 +562,38 @@ test "archive reader rejects oversized passphrases before opening the archive" {
         ),
     );
 }
+
+test "archive extraction reserves free space and enforces a cumulative byte budget" {
+    const mib: u64 = 1024 * 1024;
+    try std.testing.expectEqual(@as(u64, 256 * mib), archive.reserveForAvailableBytes(2 * 1024 * mib));
+    try std.testing.expectEqual(@as(u64, 1024 * mib), archive.reserveForAvailableBytes(10 * 1024 * mib));
+    try std.testing.expectEqual(@as(u64, 1024 * mib), archive.reserveForAvailableBytes(1024 * 1024 * mib));
+
+    const mem = std.testing.allocator;
+    var buf: [256]u8 = undefined;
+    const root = try makeTestDir(&buf);
+    defer ops_mod.deleteRecursive(mem, root) catch {};
+    const source = try std.fmt.allocPrint(mem, "{s}/budget.zip", .{root});
+    defer mem.free(source);
+    try writeArchiveFixture(source, &.{ "first.txt", "second.txt" });
+    const stage = try archive.temporary(mem, root);
+    defer {
+        ops_mod.deleteRecursive(mem, stage) catch {};
+        mem.free(stage);
+    }
+    var cancel: archive.Cancel = .init(false);
+    try std.testing.expectError(
+        error.InsufficientSpace,
+        archive.extractWithByteBudgetForTesting(mem, source, stage, &cancel, 13),
+    );
+    const first = try std.fmt.allocPrint(mem, "{s}/first.txt", .{stage});
+    defer mem.free(first);
+    const first_z = try mem.dupeSentinel(u8, first, 0);
+    defer mem.free(first_z);
+    try std.testing.expect(c.access(first_z, c.F_OK) == 0);
+    const second = try std.fmt.allocPrint(mem, "{s}/second.txt", .{stage});
+    defer mem.free(second);
+    const second_z = try mem.dupeSentinel(u8, second, 0);
+    defer mem.free(second_z);
+    try std.testing.expect(c.access(second_z, c.F_OK) != 0);
+}
