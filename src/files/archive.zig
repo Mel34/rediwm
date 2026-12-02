@@ -347,7 +347,7 @@ pub fn temporary(mem: Allocator, parent: []const u8) ![]u8 {
 
 fn openDirectory(root: c_int, path: []const u8, metrics: ?*ExtractMetrics) !c_int {
     var fd = c.fcntl(root, c.F_DUPFD_CLOEXEC, @as(c_int, 0));
-    if (fd < 0) return error.WriteFailed;
+    if (fd < 0) return if (std.c._errno().* == c.ENOSPC) error.InsufficientSpace else error.WriteFailed;
     errdefer _ = c.close(fd);
     var parts = std.mem.splitScalar(u8, path, '/');
     while (parts.next()) |part| {
@@ -360,12 +360,14 @@ fn openDirectory(root: c_int, path: []const u8, metrics: ?*ExtractMetrics) !c_in
             m.mkdir_calls += 1;
         }
         if (c.mkdirat(fd, name, @as(c_uint, 0o700)) != 0) {
-            if (std.c._errno().* != c.EEXIST) return error.WriteFailed;
+            const errno = std.c._errno().*;
+            if (errno == c.ENOSPC) return error.InsufficientSpace;
+            if (errno != c.EEXIST) return error.WriteFailed;
             if (metrics) |m| m.mkdir_existing += 1;
         }
         if (metrics) |m| m.directory_open_calls += 1;
         const next = c.openat(fd, name, c.O_RDONLY | c.O_DIRECTORY | c.O_NOFOLLOW | c.O_CLOEXEC);
-        if (next < 0) return error.UnsafeArchivePath;
+        if (next < 0) return if (std.c._errno().* == c.ENOSPC) error.InsufficientSpace else error.UnsafeArchivePath;
         if (metrics) |m| addElapsed(&m.directory_component_ns, component_started);
         _ = c.close(fd);
         fd = next;
@@ -591,7 +593,7 @@ fn extractSelected(
     const zdest = try mem.dupeSentinel(u8, destination, 0);
     defer mem.free(zdest);
     const root = c.open(zdest, c.O_RDONLY | c.O_DIRECTORY | c.O_NOFOLLOW | c.O_CLOEXEC);
-    if (root < 0) return error.WriteFailed;
+    if (root < 0) return if (std.c._errno().* == c.ENOSPC) error.InsufficientSpace else error.WriteFailed;
     defer _ = c.close(root);
     var budget = try ExtractionBudget.init(root, test_byte_limit);
     var directory_cache = DirectoryFdCache{
@@ -684,7 +686,7 @@ fn extractSelected(
         const create_started = if (metrics != null) benchmarkNowNs() else 0;
         if (metrics) |m| m.file_create_calls += 1;
         const fd = c.openat(parent, zname, c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_NOFOLLOW | c.O_CLOEXEC, @as(c_uint, 0o600));
-        if (fd < 0) return error.WriteFailed;
+        if (fd < 0) return if (std.c._errno().* == c.ENOSPC) error.InsufficientSpace else error.WriteFailed;
         if (metrics) |m| addElapsed(&m.file_create_ns, create_started);
         defer _ = c.close(fd);
         var buffer: [65536]u8 = undefined;
@@ -704,8 +706,13 @@ fn extractSelected(
                 const pending: usize = @as(usize, @intCast(n)) - offset;
                 try budget.ensure(@intCast(pending));
                 const written = c.write(fd, buffer[offset..].ptr, pending);
-                if (written < 0 and std.posix.errno(written) == .INTR) continue;
-                if (written <= 0) return error.WriteFailed;
+                if (written < 0) {
+                    const errno = std.c._errno().*;
+                    if (errno == c.EINTR) continue;
+                    if (errno == c.ENOSPC) return error.InsufficientSpace;
+                    return error.WriteFailed;
+                }
+                if (written == 0) return error.WriteFailed;
                 budget.consume(@intCast(written));
                 offset += @intCast(written);
             }
