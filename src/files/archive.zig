@@ -74,7 +74,8 @@ pub fn candidate(path: []const u8) bool {
 pub fn message(err: anyerror) []const u8 {
     return switch (err) {
         error.Cancelled => tr("Extraction cancelled"),
-        error.EncryptedArchive => tr("Password-protected archives are not supported yet"),
+        error.EncryptedArchive => tr("Archive requires a password"),
+        error.InvalidPassphrase => tr("Incorrect archive password"),
         error.UnsafeArchivePath => tr("Archive contains an unsafe path"),
         error.UnsupportedArchiveEntry => tr("Archive contains unsupported links or special files"),
         error.ArchiveTooLarge => tr("Archive has too many entries"),
