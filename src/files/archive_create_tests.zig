@@ -162,6 +162,92 @@ test "ZIP creation preserves paths, empty directories and file contents" {
     );
 }
 
+test "AES-256 ZIP creation indexes metadata and extracts only with the right password" {
+    var buf: [256]u8 = undefined;
+    const root = try files_tests.makeTestDir(&buf);
+    defer ops.deleteRecursive(allocator, root) catch {};
+
+    const note = try path(root, "secret.txt");
+    defer allocator.free(note);
+    try files_tests.writeTestFile(note, "confidential archive contents");
+
+    var cancel: archive.Cancel = .init(false);
+    const filename = create.createTemporaryFormatWithPassphrase(
+        allocator,
+        root,
+        &.{note},
+        .zip,
+        .normal,
+        "correct horse battery staple",
+        &cancel,
+        null,
+    ) catch |err| {
+        if (err == error.EncryptionUnavailable) return error.SkipZigTest;
+        return err;
+    };
+    defer {
+        unlink(filename);
+        allocator.free(filename);
+    }
+
+    // Directory metadata remains browseable without revealing file contents.
+    const index = try archive.Index.read(allocator, filename, &cancel);
+    defer {
+        var owned = index;
+        owned.deinit();
+    }
+    try std.testing.expectEqual(@as(usize, 1), index.entries.len);
+    try std.testing.expectEqualStrings("secret.txt", index.entries[0].path);
+
+    const no_password_stage = try archive.temporary(allocator, root);
+    defer {
+        ops.deleteRecursive(allocator, no_password_stage) catch {};
+        allocator.free(no_password_stage);
+    }
+    try std.testing.expectError(
+        error.EncryptedArchive,
+        archive.extract(allocator, filename, no_password_stage, null, &cancel),
+    );
+
+    const wrong_password_stage = try archive.temporary(allocator, root);
+    defer {
+        ops.deleteRecursive(allocator, wrong_password_stage) catch {};
+        allocator.free(wrong_password_stage);
+    }
+    try std.testing.expectError(
+        error.InvalidPassphrase,
+        archive.extractWithPassphrase(
+            allocator,
+            filename,
+            wrong_password_stage,
+            null,
+            "incorrect password",
+            &cancel,
+        ),
+    );
+
+    const restored_stage = try archive.temporary(allocator, root);
+    defer {
+        ops.deleteRecursive(allocator, restored_stage) catch {};
+        allocator.free(restored_stage);
+    }
+    try archive.extractWithPassphrase(
+        allocator,
+        filename,
+        restored_stage,
+        null,
+        "correct horse battery staple",
+        &cancel,
+    );
+    const restored = try path(restored_stage, "secret.txt");
+    defer allocator.free(restored);
+    var bytes: [128]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "confidential archive contents",
+        try files_tests.readTestFile(restored, &bytes),
+    );
+}
+
 test "ZIP stores symbolic links without following their targets" {
     var buf: [256]u8 = undefined;
     const root = try files_tests.makeTestDir(&buf);
