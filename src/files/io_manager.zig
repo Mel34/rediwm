@@ -429,6 +429,7 @@ fn summaryOf(job: *const Job) JobSummary {
         .rate_bytes_per_second = job.rate_bytes_per_second,
         .completed_items = job.summary_completed_items,
         .total_items = job.summary_total_items,
+        .error_code = job.error_code,
     };
 }
 
@@ -488,6 +489,8 @@ const Job = struct {
     id: JobId,
     origin_window_id: ?WindowId,
     state: JobState = .planning,
+    /// Operation-specific failure detail surfaced to the originating window.
+    error_code: u8 = 0,
     tree: io_tree.TreeIndex,
     source_root_paths: std.AutoHashMapUnmanaged(io_tree.EntryId, []u8) = .empty,
     discovery_started: bool = false,
@@ -603,6 +606,7 @@ pub const JobSummary = struct {
     rate_bytes_per_second: u64,
     completed_items: u64,
     total_items: u64,
+    error_code: u8 = 0,
 };
 
 pub const JobSnapshot = struct {
@@ -3570,6 +3574,13 @@ pub const Manager = struct {
     pub fn jobState(self: *const Manager, job_id: JobId) ?JobState {
         const job = self.findJobConst(job_id) orelse return null;
         return job.state;
+    }
+
+    /// Stores a classified worker failure for the job's published record.
+    pub fn setJobErrorCode(self: *Manager, job_id: JobId, code: u8) bool {
+        const job = self.findJob(job_id) orelse return false;
+        job.error_code = code;
+        return true;
     }
 
     pub fn jobHasSkippedOperations(self: *const Manager, job_id: JobId) bool {
