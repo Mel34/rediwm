@@ -582,9 +582,13 @@ test "archive extraction reserves free space and enforces a cumulative byte budg
         mem.free(stage);
     }
     var cancel: archive.Cancel = .init(false);
+    // Each selected path reserves 16 KiB for filesystem metadata in
+    // addition to its payload. Leave room for the first complete file and
+    // the second file's metadata, but not its payload.
+    const budget_limit: u64 = 32 * 1024 + 13;
     try std.testing.expectError(
         error.InsufficientSpace,
-        archive.extractWithByteBudgetForTesting(mem, source, stage, &cancel, 13),
+        archive.extractWithByteBudgetForTesting(mem, source, stage, &cancel, budget_limit),
     );
     var output_buffer: [32]u8 = undefined;
     const first = try std.fmt.allocPrint(mem, "{s}/first.txt", .{stage});
