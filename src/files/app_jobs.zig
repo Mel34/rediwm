@@ -63,7 +63,7 @@ pub const Model = struct {
 /// deletion can only be cancelled.
 pub fn canPause(record: io_service.JobRecord) bool {
     return switch (record.kind) {
-        .copy, .move, .extract => record.state == .running or record.state == .queued or record.state == .paused or record.state == .waiting,
+        .copy, .move => record.state == .running or record.state == .queued or record.state == .paused or record.state == .waiting,
         else => false,
     };
 }
