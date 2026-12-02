@@ -657,6 +657,9 @@ fn makeArchiveCreateInput(
     for (details.sources) |source| {
         size = try std.math.add(usize, size, source.len + 1);
     }
+    if (details.passphrase) |value| {
+        size = try std.math.add(usize, size, value.len);
+    }
 
     const bytes = try allocator.alloc(u8, size);
     errdefer allocator.free(bytes);
