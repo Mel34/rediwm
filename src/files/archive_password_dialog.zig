@@ -148,7 +148,7 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
         if (state.retrying_wrong_password)
             tr("That password did not work. Try again.")
         else
-            tr("If the archive is not password-protected, cancel to stop retrying."),
+            tr("This archive is password-protected."),
         g.panel.x + 20, g.note_y, g.panel.w - 40, shell_ui.statusSize(), false,
     );
 
