@@ -568,6 +568,39 @@ test "archive passphrases survive yields but are scrubbed at the waiting barrier
     try std.testing.expect(manager.archiveCreateOperationDetails(create_token).?.passphrase == null);
 }
 
+test "archive credentials can be cleared after sensitive worker input is prepared" {
+    var manager = io_manager.Manager.init(std.testing.allocator);
+    defer manager.deinit();
+
+    const extract_job = try manager.createJob(null);
+    _ = try manager.addArchiveOperation(extract_job, .archive_extract, .{
+        .source_path = "/tmp/encrypted.zip",
+        .staging_parent = "/tmp",
+        .passphrase = "extract-worker-secret",
+    });
+    try manager.queueJob(extract_job);
+    const extract_token = manager.dispatchNext().?;
+    try std.testing.expect(manager.clearArchivePassphrase(extract_token));
+    try std.testing.expect(manager.archiveOperationDetails(extract_token).?.passphrase == null);
+    try std.testing.expect(manager.completeWork(extract_token, .waiting));
+
+    const create_job = try manager.createJob(null);
+    _ = try manager.addArchiveCreateOperation(create_job, .{
+        .destination = "/tmp",
+        .final_name = "Protected.zip",
+        .sources = &.{"/tmp/source.txt"},
+        .compression = .normal,
+        .format = .zip,
+        .passphrase = "create-worker-secret",
+    });
+    try manager.setDestinationDirectory(create_job, "/tmp");
+    try manager.queueJob(create_job);
+    const create_token = manager.dispatchNext().?;
+    try std.testing.expect(manager.clearArchivePassphrase(create_token));
+    try std.testing.expect(manager.archiveCreateOperationDetails(create_token).?.passphrase == null);
+    try std.testing.expect(manager.completeWork(create_token, .waiting));
+}
+
 test "archive operations own and normalize selected member paths" {
     const allocator = std.testing.allocator;
     var manager = io_manager.Manager.init(allocator);
