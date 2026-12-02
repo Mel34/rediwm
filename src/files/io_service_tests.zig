@@ -16,6 +16,7 @@ test "ZIP create command owns every input independently" {
         destination,
         name,
         &.{source},
+        .zip,
         .best,
     );
     defer owned.deinit();
@@ -57,6 +58,7 @@ test "ZIP create command rejects invalid names and duplicate source roots" {
                 "/tmp",
                 name,
                 &.{"/tmp/source.txt"},
+                .zip,
                 .normal,
             ),
         );
@@ -69,6 +71,7 @@ test "ZIP create command rejects invalid names and duplicate source roots" {
             "/tmp",
             "output.zip",
             &.{ "/a/same.txt", "/b/same.txt" },
+            .zip,
             .normal,
         ),
     );
@@ -80,6 +83,7 @@ test "ZIP create command rejects invalid names and duplicate source roots" {
             "/tmp",
             "output.zip",
             &.{},
+            .zip,
             .normal,
         ),
     );

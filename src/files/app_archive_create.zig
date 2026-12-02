@@ -148,6 +148,29 @@ fn formatLabel(format: archive_create.Format) []const u8 {
     };
 }
 
+/// Replace a previously selected archive extension without disturbing the
+/// filename stem. Unknown user-entered extensions are preserved.
+fn filenameForFormat(
+    allocator: std.mem.Allocator,
+    filename: []const u8,
+    format: archive_create.Format,
+) ![]u8 {
+    var stem = filename;
+    for ([_]archive_create.Format{ .zip, .tar_gz }) |known_format| {
+        const extension = known_format.extension();
+        if (filename.len >= extension.len and
+            std.ascii.eqlIgnoreCase(filename[filename.len - extension.len ..], extension))
+        {
+            stem = filename[0 .. filename.len - extension.len];
+            break;
+        }
+    }
+    return std.fmt.allocPrint(allocator, "{s}{s}", .{
+        stem,
+        format.extension(),
+    });
+}
+
 fn compressionAt(state: *State, x: f64, y: f64, g: @import("archive_create_dialog.zig").Geometry) bool {
     for (g.compressions, 0..) |rect, index| {
         if (!rect.contains(x, y)) continue;
@@ -353,22 +376,24 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
             })) |begun| {
                 var layer = begun;
                 layer.renderer.palette = t;
-                const confirm = index == 1;
+                const is_confirmation = index == 1;
+                const password_focus: @TypeOf(state.input_focus) =
+                    if (is_confirmation) .password_confirm else .password;
                 _ = ui_field.paintSecret(
                     &layer.renderer,
                     layer.local(),
                     secret_options,
                     .{
-                        .focused = state.input_focus == (if (confirm) .password_confirm else .password),
+                        .focused = state.input_focus == password_focus,
                         .disabled = state.format != .zip,
-                        .revealed = if (confirm) state.password_confirm_revealed else state.password_revealed,
-                        .trailing_focused = if (confirm)
+                        .revealed = if (is_confirmation) state.password_confirm_revealed else state.password_revealed,
+                        .trailing_focused = if (is_confirmation)
                             state.input_focus == .password_confirm and g.password_confirm.contains(self.mouse_x, self.mouse_y)
                         else
                             state.input_focus == .password and g.password.contains(self.mouse_x, self.mouse_y),
                     },
-                    if (confirm) &state.password_confirm else &state.password,
-                    if (confirm) tr("Confirm password") else tr("Password"),
+                    if (is_confirmation) &state.password_confirm else &state.password,
+                    if (is_confirmation) tr("Confirm password") else tr("Password"),
                 );
                 layer.finish();
             }
@@ -497,13 +522,36 @@ pub fn click(self: *App, x: f64, y: f64) void {
                 for (g.format_options, 0..) |rect, index| {
                     if (!rect.contains(x, y)) continue;
                     switch (index) {
-                        0 => state.format = .zip,
-                        1 => {
-                            state.format = .tar_gz;
-                            state.password.clear();
-                            state.password_confirm.clear();
-                            state.password_revealed = false;
-                            state.password_confirm_revealed = false;
+                        0, 1 => {
+                            const selected: archive_create.Format =
+                                if (index == 0) .zip else .tar_gz;
+                            const edit = &self.dialog.?.edit;
+                            const updated = filenameForFormat(
+                                self.allocator,
+                                edit.text.items,
+                                selected,
+                            ) catch {
+                                self.setStatusNotice(
+                                    tr("Could not update archive name"),
+                                    true,
+                                );
+                                return;
+                            };
+                            defer self.allocator.free(updated);
+                            edit.set(self.allocator, updated) catch {
+                                self.setStatusNotice(
+                                    tr("Could not update archive name"),
+                                    true,
+                                );
+                                return;
+                            };
+                            if (selected == .tar_gz) {
+                                state.password.clear();
+                                state.password_confirm.clear();
+                                state.password_revealed = false;
+                                state.password_confirm_revealed = false;
+                            }
+                            state.format = selected;
                         },
                         else => unreachable,
                     }
@@ -548,7 +596,7 @@ pub fn click(self: *App, x: f64, y: f64) void {
 
 pub fn confirm(self: *App) void {
     const dlg = self.dialog orelse return;
-    const state = dlg.archive_create orelse return;
+    const state = &self.dialog.?.archive_create.?;
     if (state.navigation != self.navigation_count) {
         self.closeDialog();
         return;
@@ -656,4 +704,28 @@ pub fn handleKey(self: *App, sym: u32, utf8: []const u8) void {
 
 test {
     _ = @import("archive_create_dialog.zig");
+}
+
+test "archive filename follows format without accumulating extensions" {
+    const allocator = std.testing.allocator;
+
+    const tar_gz = try filenameForFormat(allocator, "Archive.zip", .tar_gz);
+    defer allocator.free(tar_gz);
+    try std.testing.expectEqualStrings("Archive.tar.gz", tar_gz);
+
+    const zip = try filenameForFormat(allocator, tar_gz, .zip);
+    defer allocator.free(zip);
+    try std.testing.expectEqualStrings("Archive.zip", zip);
+
+    const dotted = try filenameForFormat(allocator, "backup.daily.zip", .tar_gz);
+    defer allocator.free(dotted);
+    try std.testing.expectEqualStrings("backup.daily.tar.gz", dotted);
+
+    const uppercase = try filenameForFormat(allocator, "Archive.ZIP", .tar_gz);
+    defer allocator.free(uppercase);
+    try std.testing.expectEqualStrings("Archive.tar.gz", uppercase);
+
+    const custom = try filenameForFormat(allocator, "Archive.custom", .tar_gz);
+    defer allocator.free(custom);
+    try std.testing.expectEqualStrings("Archive.custom.tar.gz", custom);
 }

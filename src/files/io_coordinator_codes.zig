@@ -66,5 +66,3 @@ pub fn rejectionCode(err: anyerror) RejectionCode {
     else
         .other;
 }
-
-

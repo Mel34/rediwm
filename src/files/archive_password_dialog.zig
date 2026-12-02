@@ -103,8 +103,10 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     c.cairo_fill(cr);
 
     if (shell_ui.Layer.begin(cr, .{
-        .x = @floatCast(g.panel.x), .y = @floatCast(g.panel.y),
-        .w = @floatCast(g.panel.w), .h = @floatCast(g.panel.h),
+        .x = @floatCast(g.panel.x),
+        .y = @floatCast(g.panel.y),
+        .w = @floatCast(g.panel.w),
+        .h = @floatCast(g.panel.h),
     })) |begun| {
         var layer = begun;
         var layer_palette = palette;
@@ -115,7 +117,9 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
         ui_dialog.paintWindowFrame(&layer.renderer, layer.local(), ui_theme.global.app_toolbar);
         ui_dialog.paintWindowTitle(&layer.renderer, layer.local(), tr("Archive Password"), .lock, null);
         ui_button.paint(&layer.renderer, ui_dialog.closeBox(@floatCast(g.panel.w)), .{
-            .icon = .close, .variant = .chrome, .label = tr("Close"),
+            .icon = .close,
+            .variant = .chrome,
+            .label = tr("Close"),
         }, .{ .pointer = if (g.close.contains(self.mouse_x, self.mouse_y)) .hover else .idle });
         layer.finish();
     }
@@ -123,8 +127,10 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     app_draw.setSource(cr, palette.fg);
     app_draw.drawText(cr, tr("Password"), g.field.x, g.field_label_y, size, false);
     if (shell_ui.Layer.begin(cr, .{
-        .x = @floatCast(g.field.x), .y = @floatCast(g.field.y),
-        .w = @floatCast(g.field.w), .h = @floatCast(g.field.h),
+        .x = @floatCast(g.field.x),
+        .y = @floatCast(g.field.y),
+        .w = @floatCast(g.field.w),
+        .h = @floatCast(g.field.h),
     })) |begun| {
         var layer = begun;
         layer.renderer.palette = palette;
@@ -149,12 +155,18 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
             tr("That password did not work. Try again.")
         else
             tr("This archive is password-protected."),
-        g.panel.x + 20, g.note_y, g.panel.w - 40, shell_ui.statusSize(), false,
+        g.panel.x + 20,
+        g.note_y,
+        g.panel.w - 40,
+        shell_ui.statusSize(),
+        false,
     );
 
     if (shell_ui.Layer.begin(cr, .{
-        .x = @floatCast(g.cancel.x), .y = @floatCast(g.cancel.y),
-        .w = @floatCast(g.cancel.w), .h = @floatCast(g.cancel.h),
+        .x = @floatCast(g.cancel.x),
+        .y = @floatCast(g.cancel.y),
+        .w = @floatCast(g.cancel.w),
+        .h = @floatCast(g.cancel.h),
     })) |begun| {
         var layer = begun;
         layer.renderer.palette = palette;
@@ -164,8 +176,10 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
         layer.finish();
     }
     if (shell_ui.Layer.begin(cr, .{
-        .x = @floatCast(g.submit.x), .y = @floatCast(g.submit.y),
-        .w = @floatCast(g.submit.w), .h = @floatCast(g.submit.h),
+        .x = @floatCast(g.submit.x),
+        .y = @floatCast(g.submit.y),
+        .w = @floatCast(g.submit.w),
+        .h = @floatCast(g.submit.h),
     })) |begun| {
         var layer = begun;
         layer.renderer.palette = palette;
@@ -211,6 +225,10 @@ fn submit(self: *App) void {
     }
     if (@import("app_archives.zig").retryWithPassphrase(self, state.archive_tag, password))
         self.closeDialog();
+}
+
+pub fn confirm(self: *App) void {
+    submit(self);
 }
 
 fn cancel(self: *App) void {

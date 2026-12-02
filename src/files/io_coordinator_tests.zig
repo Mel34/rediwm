@@ -90,6 +90,7 @@ test "coordinator creates and publishes a valid ZIP archive" {
             destination_dir,
             "bundle.zip",
             &.{source},
+            .zip,
             .normal,
         ),
     };
@@ -148,6 +149,7 @@ test "coordinator archive publication preserves an existing destination" {
             destination_dir,
             "bundle.zip",
             &.{source},
+            .zip,
             .normal,
         ),
     };
@@ -205,6 +207,7 @@ test "coordinator archive creation cancellation publishes no partial ZIP" {
             destination_dir,
             "bundle.zip",
             &.{source},
+            .zip,
             .normal,
         ),
     };

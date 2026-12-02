@@ -480,7 +480,6 @@ test "ZIP rejects output directory aliases inside a selected folder" {
     try std.testing.expectEqual(@as(usize, 0), try countPrivate(output));
 }
 
-
 test "TAR.GZ creation writes a readable gzip-compressed tar archive" {
     var buf: [256]u8 = undefined;
     const root = try files_tests.makeTestDir(&buf);

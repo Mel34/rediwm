@@ -1101,22 +1101,33 @@ fn executeArchive(
     const stage = archive.temporary(allocator, input.staging_parent) catch
         return failWork(item);
 
+    // The worker owns the staging directory until successful extraction
+    // transfers it to the coordinator's publication barrier.
+    var stage_transferred = false;
+    defer if (!stage_transferred) {
+        ops.deleteRecursive(allocator, stage) catch |err| {
+            std.log.err(
+                "Could not clean failed archive staging directory: {s}",
+                .{@errorName(err)},
+            );
+        };
+        allocator.free(stage);
+    };
+
     var selected_members: std.ArrayList([]const u8) = .empty;
     defer selected_members.deinit(allocator);
     var remaining = input.member_paths_bytes;
     for (0..input.member_count) |_| {
         const path_end = std.mem.indexOfScalar(u8, remaining, 0) orelse
-            return archiveCompletion(
-                item,
-                .failed,
-                .{ .allocator = allocator, .bytes = stage },
-            );
+            return archiveCompletion(item, .failed, .{
+                .allocator = allocator,
+                .bytes = null,
+            });
         selected_members.append(allocator, remaining[0..path_end]) catch
-            return archiveCompletion(
-                item,
-                .failed,
-                .{ .allocator = allocator, .bytes = stage },
-            );
+            return archiveCompletion(item, .failed, .{
+                .allocator = allocator,
+                .bytes = null,
+            });
         remaining = remaining[path_end + 1 ..];
     }
 
@@ -1156,16 +1167,13 @@ fn executeArchive(
             input.cancel,
         );
     extraction catch |err| {
+        std.log.warn(
+            "Archive extraction worker failed: {s}",
+            .{@errorName(err)},
+        );
         if (err == error.EncryptedArchive or err == error.InvalidPassphrase) {
-            // Authentication failures may occur after earlier unencrypted
-            // members were staged. Never retain or publish partial contents.
-            ops.deleteRecursive(allocator, stage) catch
-                return archiveCompletion(
-                    item,
-                    .failed,
-                    .{ .allocator = allocator, .bytes = stage },
-                );
-            allocator.free(stage);
+            // The deferred worker cleanup removes partial contents before
+            // the authentication result reaches the coordinator.
             const marker = io_executor.OwnedPayload.copy(
                 allocator,
                 archive_authentication_result,
@@ -1174,13 +1182,13 @@ fn executeArchive(
         }
         const outcome: io_manager.WorkResult =
             if (err == error.Cancelled) .cancelled else .failed;
-        return archiveCompletion(
-            item,
-            outcome,
-            .{ .allocator = allocator, .bytes = stage },
-        );
+        return archiveCompletion(item, outcome, .{
+            .allocator = allocator,
+            .bytes = null,
+        });
     };
 
+    stage_transferred = true;
     return archiveCompletion(
         item,
         .waiting,
@@ -1364,7 +1372,7 @@ fn complete(
                     if (std.mem.eql(u8, payload.slice(), archive_authentication_result)) {
                         _ = context.manager.setJobErrorCode(
                             token.job_id,
-                            @intFromEnum(@import("io_coordinator_codes.zig").RejectionCode.archive_authentication_required),
+                            @backingInt(@import("io_coordinator_codes.zig").RejectionCode.archive_authentication_required),
                         );
                         var owned = payload;
                         owned.deinit();

@@ -185,6 +185,7 @@ pub const ArchiveOperationDetails = struct {
     staging_parent: []const u8,
     member_path: ?[]const u8,
     member_paths: []const []const u8,
+    passphrase: ?[]const u8 = null,
 };
 
 /// Borrowed input for a single ZIP creation operation. The Manager copies

@@ -245,7 +245,6 @@ test "a drag of archive members waits for their staging; Open With holds it" {
     if (s.app.dialog) |dialog| try std.testing.expectEqual(@import("app_model.zig").DialogKind.open_with, dialog.kind);
 }
 
-
 test "creating a TAR.GZ archive publishes it through the Files I/O service" {
     var temp_buffer: [256]u8 = undefined;
     const temp = try support.makeTempDir(&temp_buffer);
@@ -286,7 +285,6 @@ test "creating a TAR.GZ archive publishes it through the Files I/O service" {
     try std.testing.expectEqual(@as(usize, 1), index.entries.len);
     try std.testing.expectEqualStrings("notes.txt", index.entries[0].path);
 }
-
 
 test "encrypted extraction prompts only for authentication and retries passwords" {
     var temp_buffer: [256]u8 = undefined;
@@ -348,7 +346,6 @@ test "encrypted extraction prompts only for authentication and retries passwords
     defer allocator.free(extracted);
     try expectContents(extracted, "service encrypted payload");
 }
-
 
 test "ordinary corrupt archive failure does not open the password prompt" {
     var temp_buffer: [256]u8 = undefined;

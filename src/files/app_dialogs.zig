@@ -286,7 +286,6 @@ pub fn openNewBranchDialog(self: *App) void {
     self.invalidate();
 }
 
-
 pub fn openNewFileDialog(self: *App) void {
     if (self.isRecent() or self.history.archive_len > 0 or self.trashReadOnly()) return;
     self.closeDialog();
@@ -507,6 +506,7 @@ pub fn confirmDialog(self: *App) void {
         .git_switch => @import("app_git.zig").confirmSwitch(self),
         .git_commit => @import("app_git.zig").commit(self),
         .create_archive => @import("app_archive_create.zig").confirm(self),
+        .archive_password => @import("archive_password_dialog.zig").confirm(self),
     }
 }
 

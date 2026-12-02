@@ -320,6 +320,13 @@ pub const ArchivePasswordState = struct {
     revealed: bool = false,
     retrying_wrong_password: bool = false,
     placement: @import("ui").widgets.dialog.Placement = .{},
+
+    pub fn deinit(self: *ArchivePasswordState) void {
+        self.password.clear();
+        self.allocator.free(self.password.storage);
+        self.password.len = 0;
+        self.password.cursor = 0;
+    }
 };
 
 pub const Dialog = struct {
