@@ -418,10 +418,39 @@ pub fn createTemporaryFormat(
     cancel: *const archive.Cancel,
     progress: ?*Progress,
 ) ![]u8 {
+    return createTemporaryFormatWithPassphrase(
+        allocator,
+        destination_parent,
+        sources,
+        format,
+        compression,
+        null,
+        cancel,
+        progress,
+    );
+}
+
+/// Creates an archive with optional WinZip AES-256 encryption. TAR.GZ has no
+/// standard password-encryption layer and rejects a supplied passphrase.
+pub fn createTemporaryFormatWithPassphrase(
+    allocator: Allocator,
+    destination_parent: []const u8,
+    sources: []const []const u8,
+    format: Format,
+    compression: Compression,
+    passphrase: ?[]const u8,
+    cancel: *const archive.Cancel,
+    progress: ?*Progress,
+) ![]u8 {
     io_thread_guard.blocking("archive_create.createTemporary");
     if (!std.fs.path.isAbsolute(destination_parent) or sources.len == 0 or
         std.mem.indexOfScalar(u8, destination_parent, 0) != null)
         return error.InvalidArchiveInput;
+    if (passphrase) |value| {
+        if (format != .zip) return error.PasswordProtectionUnsupported;
+        if (value.len == 0 or std.mem.indexOfScalar(u8, value, 0) != null)
+            return error.InvalidPassphrase;
+    }
 
     var names: std.StringHashMapUnmanaged(void) = .empty;
     defer names.deinit(allocator);
@@ -503,6 +532,15 @@ pub fn createTemporaryFormat(
     const link_allocator = link_arena.allocator();
     var links: Links = .empty;
 
+    var passphrase_z: ?[:0]u8 = null;
+    defer if (passphrase_z) |value| {
+        std.crypto.secureZero(u8, value);
+        allocator.free(value);
+    };
+    if (passphrase) |value| {
+        passphrase_z = try allocator.dupeSentinel(u8, value, 0);
+    }
+
     const writer = a.archive_write_new() orelse return error.OutOfMemory;
     defer _ = a.archive_write_free(writer);
 
@@ -518,8 +556,17 @@ pub fn createTemporaryFormat(
             {
                 return error.WriteFailed;
             }
+            if (passphrase_z) |value| {
+                if (a.archive_write_set_options(writer, "zip:encryption=aes256") != a.ARCHIVE_OK or
+                    a.archive_write_set_passphrase(writer, value.ptr) != a.ARCHIVE_OK or
+                    a.archive_write_set_options(writer, "zip:experimental") != a.ARCHIVE_OK)
+                {
+                    return error.EncryptionUnavailable;
+                }
+            }
         },
         .tar_gz => {
+            if (passphrase_z != null) return error.PasswordProtectionUnsupported;
             if (a.archive_write_set_format_pax_restricted(writer) != a.ARCHIVE_OK or
                 a.archive_write_add_filter_gzip(writer) != a.ARCHIVE_OK or
                 a.archive_write_set_filter_option(
