@@ -109,12 +109,17 @@ pub const ArchiveRequest = struct {
     destination: []u8,
     /// Members, relative to the archive root. Empty extracts everything.
     members: [][]u8,
+    passphrase: ?[]u8 = null,
 
     fn deinit(self: *ArchiveRequest, allocator: std.mem.Allocator) void {
         allocator.free(self.source);
         allocator.free(self.destination);
         for (self.members) |member| allocator.free(member);
         allocator.free(self.members);
+        if (self.passphrase) |value| {
+            std.crypto.secureZero(u8, value);
+            allocator.free(value);
+        }
     }
 };
 
@@ -260,6 +265,17 @@ pub const OwnedPayload = struct {
         destination: []const u8,
         members: []const []const u8,
     ) !*OwnedPayload {
+        return createArchiveWithPassphrase(allocator, purpose, source, destination, members, null);
+    }
+
+    pub fn createArchiveWithPassphrase(
+        allocator: std.mem.Allocator,
+        purpose: ArchivePurpose,
+        source: []const u8,
+        destination: []const u8,
+        members: []const []const u8,
+        passphrase: ?[]const u8,
+    ) !*OwnedPayload {
         if (purpose == .member and members.len != 1) return error.InvalidArchiveMemberPath;
         const payload = try allocator.create(OwnedPayload);
         errdefer allocator.destroy(payload);
@@ -267,6 +283,15 @@ pub const OwnedPayload = struct {
         errdefer allocator.free(owned_source);
         const owned_destination = try allocator.dupe(u8, destination);
         errdefer allocator.free(owned_destination);
+        const owned_passphrase = if (passphrase) |value| blk: {
+            if (value.len == 0 or value.len > 4096 or std.mem.indexOfScalar(u8, value, 0) != null)
+                return error.InvalidPassphrase;
+            break :blk try allocator.dupe(u8, value);
+        } else null;
+        errdefer if (owned_passphrase) |value| {
+            std.crypto.secureZero(u8, value);
+            allocator.free(value);
+        };
         const owned = try allocator.alloc([]u8, members.len);
         var initialized: usize = 0;
         errdefer {
@@ -282,6 +307,7 @@ pub const OwnedPayload = struct {
             .source = owned_source,
             .destination = owned_destination,
             .members = owned,
+            .passphrase = owned_passphrase,
         } } };
         return payload;
     }

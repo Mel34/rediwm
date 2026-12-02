@@ -164,6 +164,7 @@ pub const ArchiveOperationRequest = struct {
     staging_parent: []const u8,
     member_path: ?[]const u8 = null,
     member_paths: []const []const u8 = &.{},
+    passphrase: ?[]const u8 = null,
 };
 
 /// One top-level entry produced by archive extraction. The Manager copies
@@ -228,6 +229,7 @@ const OwnedArchiveOperationRequest = struct {
     staging_parent: []const u8,
     member_path: ?[]const u8,
     member_paths: []const []const u8,
+    passphrase: ?[]u8 = null,
 
     fn deinit(self: *OwnedArchiveOperationRequest, allocator: Allocator) void {
         allocator.free(self.source_path);
@@ -235,6 +237,10 @@ const OwnedArchiveOperationRequest = struct {
         if (self.member_path) |path| allocator.free(path);
         for (self.member_paths) |path| allocator.free(path);
         allocator.free(self.member_paths);
+        if (self.passphrase) |value| {
+            std.crypto.secureZero(u8, value);
+            allocator.free(value);
+        }
     }
 };
 
@@ -1780,6 +1786,7 @@ pub const Manager = struct {
             .staging_parent = request.staging_parent,
             .member_path = request.member_path,
             .member_paths = request.member_paths,
+            .passphrase = request.passphrase,
         };
     }
 
@@ -2089,6 +2096,15 @@ pub const Manager = struct {
         errdefer self.allocator.free(source_copy);
         const staging_copy = try self.allocator.dupe(u8, request.staging_parent);
         errdefer self.allocator.free(staging_copy);
+        const passphrase_copy = if (request.passphrase) |value| blk: {
+            if (value.len == 0 or value.len > 4096 or std.mem.indexOfScalar(u8, value, 0) != null)
+                return error.InvalidPassphrase;
+            break :blk try self.allocator.dupe(u8, value);
+        } else null;
+        errdefer if (passphrase_copy) |value| {
+            std.crypto.secureZero(u8, value);
+            self.allocator.free(value);
+        };
 
         const operation_id = try self.addOperationInternal(job, kind);
         const operation = &job.operations.items[job.operations.items.len - 1];
@@ -2097,6 +2113,7 @@ pub const Manager = struct {
             .staging_parent = staging_copy,
             .member_path = owned_member,
             .member_paths = owned_members,
+            .passphrase = passphrase_copy,
         };
         owned_member = null;
         job.auto_plan_discovered_entries = true;

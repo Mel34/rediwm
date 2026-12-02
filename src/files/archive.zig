@@ -484,6 +484,19 @@ pub fn extractMembers(mem: Allocator, path: []const u8, destination: []const u8,
     return extractSelected(mem, path, destination, members, null, cancel, null, null, directory_fd_cache_max);
 }
 
+/// Extracts selected archive members with a caller-supplied passphrase.
+pub fn extractMembersWithPassphrase(
+    mem: Allocator,
+    path: []const u8,
+    destination: []const u8,
+    members: []const []const u8,
+    passphrase: []const u8,
+    cancel: *const Cancel,
+) !void {
+    if (members.len == 0) return error.MemberNotFound;
+    return extractSelected(mem, path, destination, members, null, cancel, passphrase, null, directory_fd_cache_max);
+}
+
 fn extractSelected(
     mem: Allocator,
     path: []const u8,

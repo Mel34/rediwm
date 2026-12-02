@@ -168,6 +168,7 @@ pub fn submitArchive(self: *Coordinator, routed: *io_service.RoutedCommand, reco
                 .staging_parent = request.destination,
                 .member_path = member_path,
                 .member_paths = members,
+                .passphrase = request.passphrase,
             },
         ) catch |err| {
             std.debug.assert(manager.discardPlanningJob(job_id));

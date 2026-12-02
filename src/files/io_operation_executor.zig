@@ -614,6 +614,7 @@ const ArchiveInput = struct {
     member_path: ?[]const u8,
     member_count: usize,
     member_paths_bytes: []const u8,
+    passphrase: ?[]const u8,
 };
 
 fn writeArchiveUnsigned(comptime T: type, output: []u8, value: T) void {
@@ -835,6 +836,7 @@ fn makeArchiveInput(
     staging_parent: []const u8,
     member_path: ?[]const u8,
     member_paths: []const []const u8,
+    passphrase: ?[]const u8,
 ) !io_executor.OwnedPayload {
     if (source_path.len == 0 or staging_parent.len == 0 or
         std.mem.indexOfScalar(u8, source_path, 0) != null or
@@ -862,11 +864,14 @@ fn makeArchiveInput(
     const member_end = try std.math.add(usize, member_start, member.len);
     const count_start = try std.math.add(usize, member_end, 1);
     const members_start = try std.math.add(usize, count_start, @sizeOf(usize));
-    var total_size = members_start;
+    const passphrase_len = if (passphrase) |value| value.len else 0;
+    const passphrase_len_end = try std.math.add(usize, members_start, @sizeOf(usize));
+    var total_size = passphrase_len_end;
     for (member_paths) |path| {
         total_size = try std.math.add(usize, total_size, path.len);
         total_size = try std.math.add(usize, total_size, 1);
     }
+    total_size = try std.math.add(usize, total_size, passphrase_len);
     const bytes = try allocator.alloc(u8, total_size);
     errdefer allocator.free(bytes);
 
@@ -883,15 +888,20 @@ fn makeArchiveInput(
     @memcpy(bytes[member_start..member_end], member);
     bytes[member_end] = 0;
     writeArchiveUnsigned(usize, bytes[count_start..members_start], member_paths.len);
-    var cursor = members_start;
+    writeArchiveUnsigned(usize, bytes[members_start..passphrase_len_end], passphrase_len);
+    var cursor = passphrase_len_end;
     for (member_paths) |path| {
         const path_end = cursor + path.len;
         @memcpy(bytes[cursor..path_end], path);
         bytes[path_end] = 0;
         cursor = path_end + 1;
     }
+    if (passphrase) |value| {
+        @memcpy(bytes[cursor .. cursor + value.len], value);
+        cursor += value.len;
+    }
 
-    return .{ .allocator = allocator, .bytes = bytes };
+    return .{ .allocator = allocator, .bytes = bytes, .sensitive = passphrase != null };
 }
 
 fn parseArchiveInput(input: *const io_executor.OwnedPayload) !ArchiveInput {
@@ -924,7 +934,11 @@ fn parseArchiveInput(input: *const io_executor.OwnedPayload) !ArchiveInput {
     const count_end = try std.math.add(usize, count_start, @sizeOf(usize));
     if (count_end > member_bytes.len) return error.InvalidArchiveInput;
     const member_count = readArchiveUnsigned(usize, member_bytes[count_start..count_end]);
-    const member_paths_bytes = member_bytes[count_end..];
+    const passphrase_len_end = try std.math.add(usize, count_end, @sizeOf(usize));
+    if (passphrase_len_end > member_bytes.len) return error.InvalidArchiveInput;
+    const passphrase_len = readArchiveUnsigned(usize, member_bytes[count_end..passphrase_len_end]);
+    if (passphrase_len > 4096) return error.InvalidArchiveInput;
+    const member_paths_bytes = member_bytes[passphrase_len_end..];
     var remaining = member_paths_bytes;
     for (0..member_count) |_| {
         const path_end = std.mem.indexOfScalar(u8, remaining, 0) orelse
@@ -932,7 +946,9 @@ fn parseArchiveInput(input: *const io_executor.OwnedPayload) !ArchiveInput {
         if (path_end == 0) return error.InvalidArchiveInput;
         remaining = remaining[path_end + 1 ..];
     }
-    if (remaining.len != 0) return error.InvalidArchiveInput;
+    if (remaining.len != passphrase_len or
+        (passphrase_len > 0 and std.mem.indexOfScalar(u8, remaining, 0) != null))
+        return error.InvalidArchiveInput;
 
     return .{
         .job_id = job_id,
@@ -942,6 +958,7 @@ fn parseArchiveInput(input: *const io_executor.OwnedPayload) !ArchiveInput {
         .member_path = if (member_end == 0) null else member_bytes[0..member_end],
         .member_count = member_count,
         .member_paths_bytes = member_paths_bytes,
+        .passphrase = if (passphrase_len == 0) null else remaining,
     };
 }
 
@@ -966,6 +983,7 @@ fn prepareArchive(
         details.staging_parent,
         details.member_path,
         details.member_paths,
+        details.passphrase,
     );
     errdefer {
         var owned_input = input;
@@ -1102,11 +1120,30 @@ fn executeArchive(
     }
 
     const extraction = if (input.member_count != 0)
-        archive.extractMembers(
+        if (input.passphrase) |passphrase|
+            archive.extractMembersWithPassphrase(
+                allocator,
+                input.source_path,
+                stage,
+                selected_members.items,
+                passphrase,
+                input.cancel,
+            )
+        else
+            archive.extractMembers(
+                allocator,
+                input.source_path,
+                stage,
+                selected_members.items,
+                input.cancel,
+            )
+    else if (input.passphrase) |passphrase|
+        archive.extractWithPassphrase(
             allocator,
             input.source_path,
             stage,
-            selected_members.items,
+            input.member_path,
+            passphrase,
             input.cancel,
         )
     else
