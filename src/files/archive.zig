@@ -347,7 +347,7 @@ pub const Index = struct {
                 const directory = end < name.len or a.archive_entry_filetype(entry) == c.S_IFDIR;
                 const slot = try seen.getOrPut(alloc, key);
                 if (!slot.found_existing) {
-                    if (entries.items.len >= 250_000) return error.ArchiveTooLarge;
+                    if (entries.items.len >= max_archive_entries) return error.ArchiveTooLarge;
                     slot.value_ptr.* = entries.items.len;
                     try entries.append(alloc, .{ .path = key, .directory = directory });
                 } else if (entries.items[slot.value_ptr.*].directory != directory) return error.InvalidArchive;
