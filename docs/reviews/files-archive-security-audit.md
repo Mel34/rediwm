@@ -1,8 +1,8 @@
 # Files archive security audit
 
-Audit target: `Mel34/rediwm` master at `51f5732517719658159a780c9bc3760e0994bfc6`.
+Audit target: `Mel34/rediwm` archive feature branch `feat/files-create-archives` at `17a6ffe`; hardening review performed on `fix/files-archive-space-budget`.
 
-The hardening work is being prepared on `fix/files-archive-security-hardening`. This report distinguishes verified protections from items that still need a policy decision or manual validation.
+The hardening work is maintained on `fix/files-archive-space-budget`. This report distinguishes verified protections from items that still need a policy decision or manual validation.
 
 ## Verified protections
 
@@ -27,14 +27,14 @@ The hardening work is being prepared on `fix/files-archive-security-hardening`. 
 
 ## Remaining release checks
 
-- **Expansion/disk-space policy:** implemented on `fix/files-archive-space-budget`. Extraction measures available blocks on the staging filesystem, reserves 10% of available space with a 256 MiB minimum and 1 GiB maximum, and enforces both the initial cumulative output budget and live free-space headroom before every write. The limit applies to actual decompressed bytes, not archive metadata, and imposes no fixed archive-size ceiling. Regression coverage exercises reserve calculations and deterministic budget exhaustion. Full Files/project tests and target-machine large-archive/cancellation/disk-pressure validation remain required.
+- **Expansion/disk-space policy:** implemented on `fix/files-archive-space-budget`. Extraction measures available blocks on the staging filesystem, reserves 10% of available space with a 256 MiB minimum and 1 GiB maximum, and enforces both the cumulative output budget and live free-space headroom before every data write. A separate streaming metadata budget now limits archive headers to 250,000 and aggregate pathnames to 32 MiB, preventing empty-file/inode exhaustion from bypassing the byte budget. `ENOSPC` is mapped to the dedicated space error on data writes, staging creation and symlink creation. No fixed archive-size ceiling is imposed.
 - **Password retry policy:** attempts are counted but not capped. A local retry lockout is not a meaningful defence against offline password guessing, so no security claim should depend on it. Decide whether a modest UI retry cap is desirable for usability.
 - **External interoperability:** internal libarchive round-trips do not prove compatibility with 7-Zip. Verify encrypted ZIP creation and extraction against an external AES-256 ZIP implementation.
-- **Large archives:** manually test large encrypted ZIP browsing, member extraction, cancellation, and available-space failure behaviour once a space policy exists.
-- **Final validation:** run the complete Files suite, full test suite, Debug build and ReleaseSafe build on the target Arch/Zig environment. Then review the resulting diff before merging.
+- **Cancellation semantics:** the worker checks cancellation between archive reads and bounded output writes. The coordinator waits for staging scans before cleanup, and already-published entries are not rolled back if cancellation arrives during publication. This matches the transfer model but should be documented as partial-publication semantics.
+- **External interoperability:** AES-256 ZIP compatibility with 7-Zip or another independent implementation remains unverified. Internal libarchive round-trips are not sufficient evidence.\n- **Crash recovery:** cleanup retries are retained in coordinator memory. A process crash can leave private `.rediwm-extract-*` staging directories behind; startup sweeping is still a separate recovery task. The directories are created privately, but this is not equivalent to crash-proof cleanup.\n- **Final validation:** rerun the complete Files suite, full project suite, Debug build and ReleaseSafe build after the latest audit fixes. Then review the resulting diff before merging.
 
 ## Current assessment
 
 This branch closes the identified staging-ownership gap: extraction and archive-creation failures after staging exists now transfer the path to coordinator-owned cleanup instead of discarding it after a best-effort worker deletion. It also aligns libarchive reader initialization-failure teardown with normal close ordering and enforces the password boundary at the reader API.
 
-The new code and regression tests still require formatting, the complete Files and project test suites, Debug/ReleaseSafe builds, and manual encrypted-ZIP interoperability checks on the target Arch environment. The aggregate decompressed-byte/free-space policy is implemented on the hardening branch, but full test-suite and target-machine validation remain outstanding; do not treat this audit as final security sign-off.
+The latest audit fixes are code-reviewed but have not yet been compiled or tested. The Files suite, full project suite, Debug/ReleaseSafe builds and independent AES-256 ZIP interoperability validation must be rerun before release sign-off. This report is not a final security sign-off.
