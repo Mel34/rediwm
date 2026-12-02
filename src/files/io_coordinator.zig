@@ -682,6 +682,7 @@ pub const Coordinator = struct {
 
             const previous = entry.record;
             const structural = next.state != previous.state or
+                next.error_code != previous.error_code or
                 next.cancel_requested != previous.cancel_requested or
                 next.borrow_count != previous.borrow_count or
                 next.pending_conflict != previous.pending_conflict or
