@@ -313,6 +313,15 @@ pub const DialogKind = enum {
     archive_password,
 };
 
+pub const ArchivePasswordState = struct {
+    allocator: std.mem.Allocator,
+    archive_tag: u64,
+    password: @import("ui").widgets.secret_input.Input,
+    revealed: bool = false,
+    retrying_wrong_password: bool = false,
+    placement: @import("ui").widgets.dialog.Placement = .{},
+};
+
 pub const Dialog = struct {
     kind: DialogKind,
     edit: Editor = .{},
@@ -336,7 +345,7 @@ pub const Dialog = struct {
     trash_properties: ?trash_properties.State = null,
     git_commit: ?@import("git_commit_dialog.zig").State = null,
     archive_create: ?archive_create_dialog.State = null,
-    archive_password: ?@import("archive_password_dialog.zig").State = null,
+    archive_password: ?ArchivePasswordState = null,
     /// `git_switch`: the files that would come along.
     git_changed: usize = 0,
 };

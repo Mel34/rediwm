@@ -15,28 +15,7 @@ const secret_input = ui.widgets.secret_input;
 const app_draw = @import("app_draw.zig");
 const c = @import("c.zig").api;
 
-pub const State = struct {
-    allocator: std.mem.Allocator,
-    archive_tag: u64,
-    password: secret_input.Input,
-    revealed: bool = false,
-    retrying_wrong_password: bool = false,
-    placement: ui_dialog.Placement = .{},
-
-    pub fn deinit(self: *State) void {
-        self.password.clear();
-        self.allocator.free(self.password.storage);
-    }
-
-    pub fn pointerButton(self: *State, w: i32, h: i32, x: f64, y: f64, pressed: bool) bool {
-        return self.placement.button(toUi(centeredPanel(w, h)), w, h, x, y, pressed);
-    }
-
-    pub fn motion(self: *State, w: i32, h: i32, x: f64, y: f64) bool {
-        return self.placement.motion(toUi(centeredPanel(w, h)), w, h, x, y);
-    }
-};
-
+const State = @import("app_model.zig").ArchivePasswordState;
 pub const Geometry = struct {
     panel: header.Rect,
     centered: header.Rect,
@@ -84,6 +63,18 @@ pub fn geometry(w: i32, h: i32, placement: ui_dialog.Placement) Geometry {
         .cancel = .{ .x = panel.x + panel.w - pad - 196, .y = buttons_y, .w = 92, .h = 30 },
         .submit = .{ .x = panel.x + panel.w - pad - 96, .y = buttons_y, .w = 96, .h = 30 },
     };
+}
+
+pub fn pointerButton(self: *App, x: f64, y: f64, pressed: bool) bool {
+    const dlg = self.dialog orelse return false;
+    const state = dlg.archive_password orelse return false;
+    return state.placement.button(toUi(centeredPanel(self.w, self.h)), self.w, self.h, x, y, pressed);
+}
+
+pub fn motion(self: *App, x: f64, y: f64) bool {
+    const dlg = self.dialog orelse return false;
+    const state = dlg.archive_password orelse return false;
+    return state.placement.motion(toUi(centeredPanel(self.w, self.h)), self.w, self.h, x, y);
 }
 
 pub fn open(self: *App, archive_tag: u64, wrong_password: bool) void {
