@@ -197,7 +197,7 @@ pub const Popup = struct {
                 const s = c.model.summary();
                 const resuming = s.all_paused;
                 for (c.model.liveJobs()) |job| {
-                    if (job.state.isTerminal() or job.state == .seeding or job.choose_files) continue;
+                    if (job.state.isTerminal() or job.state == .seeding or job.choose_files or job.kind == .extract) continue;
                     if (resuming and job.state == .paused) c.control(.@"resume", job.id);
                     if (!resuming and job.state != .paused) c.control(.pause, job.id);
                 }
