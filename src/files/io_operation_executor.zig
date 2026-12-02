@@ -811,6 +811,8 @@ fn prepareArchiveCreate(
         var owned = input;
         owned.deinit();
     }
+    // The executor payload is now the sole owner of the credential.
+    _ = context.manager.clearArchivePassphrase(token);
 
     const handle = try context.ledger.register(
         token.job_id,
@@ -990,6 +992,8 @@ fn prepareArchive(
         var owned_input = input;
         owned_input.deinit();
     }
+    // The executor payload is now the sole owner of the credential.
+    _ = context.manager.clearArchivePassphrase(token);
 
     const ledger_handle = try context.ledger.register(
         token.job_id,

@@ -1789,6 +1789,17 @@ pub const Manager = struct {
 
     /// Returns the Manager-owned request for a current archive operation.
     /// Job-level archive work deliberately has no TreeIndex entry.
+    /// Scrubs the Manager-owned archive credential once a worker has
+    /// copied it into its own sensitive work payload.
+    pub fn clearArchivePassphrase(self: *Manager, token: WorkToken) bool {
+        const job = self.findJob(token.job_id) orelse return false;
+        const operation = findOperation(job, token.operation_id) orelse return false;
+        if (operation.state != .running or operation.generation != token.generation)
+            return false;
+        operation.clearArchivePassphrases(self.allocator);
+        return true;
+    }
+
     pub fn archiveOperationDetails(
         self: *const Manager,
         token: WorkToken,
