@@ -536,6 +536,10 @@ pub fn handleDialogKey(self: *App, sym: u32, utf8: []const u8) void {
         @import("app_git.zig").commitDialogKey(self, sym, utf8);
         return;
     }
+    if (dlg.kind == .create_archive) {
+        @import("app_archive_create.zig").handleKey(self, sym, utf8);
+        return;
+    }
     if (dlg.kind == .quit_jobs) {
         if (sym == c.XKB_KEY_Escape) @import("app_quit.zig").choose(self, .cancel);
         if (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter) @import("app_quit.zig").choose(self, .keep);

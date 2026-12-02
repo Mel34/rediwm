@@ -17,6 +17,7 @@ const ui_theme = ui.theme;
 const ui_dialog = ui.widgets.dialog;
 const ui_button = ui.widgets.button;
 const ui_field = ui.widgets.field;
+const secret_input = ui.widgets.secret_input;
 const app_draw = @import("app_draw.zig");
 const c = @import("c.zig").api;
 
@@ -93,11 +94,26 @@ pub fn open(self: *App) void {
         self.setStatusNotice(tr("Could not prepare archive"), true);
         return;
     };
+    const password_storage = self.allocator.alloc(u8, 4096) catch {
+        for (owned_paths) |path| self.allocator.free(path);
+        self.allocator.free(owned_paths);
+        self.setStatusNotice(tr("Could not prepare archive"), true);
+        return;
+    };
+    errdefer self.allocator.free(password_storage);
+    const confirm_storage = self.allocator.alloc(u8, 4096) catch {
+        for (owned_paths) |path| self.allocator.free(path);
+        self.allocator.free(owned_paths);
+        self.setStatusNotice(tr("Could not prepare archive"), true);
+        return;
+    };
 
     var state: State = .{
         .allocator = self.allocator,
         .paths = owned_paths,
         .navigation = self.navigation_count,
+        .password = .{ .storage = password_storage },
+        .password_confirm = .{ .storage = confirm_storage },
     };
     var dialog: Dialog = .{
         .kind = .create_archive,
@@ -327,6 +343,7 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
     if (g.password.h > 0) {
         app_draw.setSource(cr, t.fg);
         app_draw.drawText(cr, tr("Password protection"), g.password.x, g.password_label_y, size, false);
+        const secret_options: ui_field.Options = .{ .trailing = .reveal };
         for ([_]header.Rect{ g.password, g.password_confirm }, 0..) |rect, index| {
             if (shell_ui.Layer.begin(cr, .{
                 .x = @floatCast(rect.x),
@@ -335,16 +352,42 @@ pub fn render(self: *App, cr: *c.cairo_t) void {
                 .h = @floatCast(rect.h),
             })) |begun| {
                 var layer = begun;
-                _ = ui_field.paintFrame(&layer.renderer, layer.local(), .{}, .{});
+                layer.renderer.palette = t;
+                const confirm = index == 1;
+                _ = ui_field.paintSecret(
+                    &layer.renderer,
+                    layer.local(),
+                    secret_options,
+                    .{
+                        .focused = state.input_focus == (if (confirm) .password_confirm else .password),
+                        .disabled = state.format != .zip,
+                        .revealed = if (confirm) state.password_confirm_revealed else state.password_revealed,
+                        .trailing_focused = if (confirm)
+                            state.input_focus == .password_confirm and g.password_confirm.contains(self.mouse_x, self.mouse_y)
+                        else
+                            state.input_focus == .password and g.password.contains(self.mouse_x, self.mouse_y),
+                    },
+                    if (confirm) &state.password_confirm else &state.password,
+                    if (confirm) tr("Confirm password") else tr("Password"),
+                );
                 layer.finish();
             }
-            app_draw.setSource(cr, app_draw.withAlpha(t.fg, 0.42));
-            app_draw.drawText(cr, if (index == 0) tr("Password") else tr("Confirm password"), rect.x + 10, rect.y + rect.h / 2 + 5, size, false);
         }
     }
 
     app_draw.setSource(cr, app_draw.withAlpha(t.fg, 0.62));
-    app_draw.drawEllipsis(cr, tr("Password protection is not available yet."), g.panel.x + 20, g.note_y, g.panel.w - 40, shell_ui.statusSize(), false);
+    app_draw.drawEllipsis(
+        cr,
+        if (state.format == .zip)
+            tr("ZIP uses AES-256 encryption when a password is set. File names remain visible.")
+        else
+            tr("Password protection is available for ZIP archives only."),
+        g.panel.x + 20,
+        g.note_y,
+        g.panel.w - 40,
+        shell_ui.statusSize(),
+        false,
+    );
 
     self.renderButton(cr, g.cancel.x, g.cancel.y, g.cancel.w, g.cancel.h, tr("Cancel"), true, 2);
     self.renderButton(cr, g.create.x, g.create.y, g.create.w, g.create.h, tr("Create"), true, 1);
@@ -404,10 +447,48 @@ pub fn click(self: *App, x: f64, y: f64) void {
     if (g.close.contains(x, y) or g.cancel.contains(x, y)) return self.closeDialog();
     if (g.create.contains(x, y)) return confirm(self);
     if (g.name.contains(x, y)) {
+        state.input_focus = .name;
         self.placeCaret(x, self.shift);
         self.text_dragging = true;
         self.invalidate();
         return;
+    }
+    if (state.format == .zip) {
+        const secret_options: ui_field.Options = .{ .trailing = .reveal };
+        if (g.password.contains(x, y)) {
+            const layout = ui_field.arrange(
+                .{ .x = @floatCast(g.password.x), .y = @floatCast(g.password.y), .w = @floatCast(g.password.w), .h = @floatCast(g.password.h) },
+                secret_options,
+                ui_theme.shellPalette(),
+            );
+            if (layout.trailing) |eye| {
+                if (x >= eye.x and x < eye.x + eye.w and y >= eye.y and y < eye.y + eye.h) {
+                    state.password_revealed = !state.password_revealed;
+                } else {
+                    state.input_focus = .password;
+                    state.password.cursor = state.password.len;
+                }
+            }
+            self.invalidate();
+            return;
+        }
+        if (g.password_confirm.contains(x, y)) {
+            const layout = ui_field.arrange(
+                .{ .x = @floatCast(g.password_confirm.x), .y = @floatCast(g.password_confirm.y), .w = @floatCast(g.password_confirm.w), .h = @floatCast(g.password_confirm.h) },
+                secret_options,
+                ui_theme.shellPalette(),
+            );
+            if (layout.trailing) |eye| {
+                if (x >= eye.x and x < eye.x + eye.w and y >= eye.y and y < eye.y + eye.h) {
+                    state.password_confirm_revealed = !state.password_confirm_revealed;
+                } else {
+                    state.input_focus = .password_confirm;
+                    state.password_confirm.cursor = state.password_confirm.len;
+                }
+            }
+            self.invalidate();
+            return;
+        }
     }
 
     if (state.open_dropdown) |dropdown| {
@@ -417,7 +498,13 @@ pub fn click(self: *App, x: f64, y: f64) void {
                     if (!rect.contains(x, y)) continue;
                     switch (index) {
                         0 => state.format = .zip,
-                        1 => state.format = .tar_gz,
+                        1 => {
+                            state.format = .tar_gz;
+                            state.password.clear();
+                            state.password_confirm.clear();
+                            state.password_revealed = false;
+                            state.password_confirm_revealed = false;
+                        },
                         else => unreachable,
                     }
                     state.open_dropdown = null;
@@ -501,14 +588,70 @@ pub fn confirm(self: *App) void {
     const final_name = std.fmt.allocPrint(self.allocator, "{s}{s}", .{ stem, selected_extension }) catch return;
     defer self.allocator.free(final_name);
 
-    if (app_archives.startCreation(
+    const password = state.password.value();
+    const confirmation = state.password_confirm.value();
+    if (password.len != confirmation.len or !std.mem.eql(u8, password, confirmation)) {
+        state.input_focus = if (password.len == 0) .password else .password_confirm;
+        self.setStatusNotice(tr("Passwords do not match"), true);
+        self.invalidate();
+        return;
+    }
+
+    if (app_archives.startCreationWithPassphrase(
         self,
         self.history.current,
         final_name,
         state.paths,
         state.format,
         state.compression,
+        if (password.len == 0) null else password,
     )) self.closeDialog();
+}
+
+pub fn handleKey(self: *App, sym: u32, utf8: []const u8) void {
+    const dlg = self.dialog orelse return;
+    const state = if (dlg.kind == .create_archive) &self.dialog.?.archive_create.? else return;
+    if (state.input_focus == .name) {
+        if (sym == c.XKB_KEY_Tab) {
+            if (state.format == .zip) state.input_focus = .password;
+            self.invalidate();
+            return;
+        }
+        if (sym == c.XKB_KEY_Escape) return self.closeDialog();
+        if (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter) return confirm(self);
+        self.editKey(&self.dialog.?.edit, sym, utf8);
+        return;
+    }
+
+    if (sym == c.XKB_KEY_Escape) return self.closeDialog();
+    if (sym == c.XKB_KEY_Return or sym == c.XKB_KEY_KP_Enter) return confirm(self);
+    if (sym == c.XKB_KEY_Tab) {
+        state.input_focus = if (self.shift)
+            (if (state.input_focus == .password_confirm) .password else .name)
+        else if (state.input_focus == .password)
+            .password_confirm
+        else
+            .name;
+        self.invalidate();
+        return;
+    }
+
+    const input = if (state.input_focus == .password)
+        &state.password
+    else
+        &state.password_confirm;
+    switch (sym) {
+        c.XKB_KEY_Left => input.left(),
+        c.XKB_KEY_Right => input.right(),
+        c.XKB_KEY_Home => input.cursor = 0,
+        c.XKB_KEY_End => input.cursor = input.len,
+        c.XKB_KEY_BackSpace => input.backspace(),
+        c.XKB_KEY_Delete => input.delete(),
+        else => if (utf8.len > 0) {
+            _ = input.insert(utf8);
+        },
+    }
+    self.invalidate();
 }
 
 test {

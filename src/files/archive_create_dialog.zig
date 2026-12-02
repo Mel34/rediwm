@@ -4,6 +4,9 @@ const header = @import("header.zig");
 const ui_dialog = @import("ui").widgets.dialog;
 const chrome = @import("ui").window_chrome;
 const archive_create = @import("archive_create.zig");
+const secret_input = @import("ui").widgets.secret_input;
+
+pub const InputFocus = enum { name, password, password_confirm };
 
 pub const State = struct {
     allocator: std.mem.Allocator,
@@ -13,8 +16,17 @@ pub const State = struct {
     format: archive_create.Format = .zip,
     compression: archive_create.Compression = .normal,
     open_dropdown: ?Dropdown = null,
+    password: secret_input.Input,
+    password_confirm: secret_input.Input,
+    input_focus: InputFocus = .name,
+    password_revealed: bool = false,
+    password_confirm_revealed: bool = false,
 
     pub fn deinit(self: *State) void {
+        self.password.clear();
+        self.password_confirm.clear();
+        self.allocator.free(self.password.storage);
+        self.allocator.free(self.password_confirm.storage);
         for (self.paths) |path| self.allocator.free(path);
         self.allocator.free(self.paths);
     }
