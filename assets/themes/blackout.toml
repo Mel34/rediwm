@@ -168,8 +168,10 @@ start_menu_search_bg = "#0D1011"
 start_menu_selected_bg = "#454719"
 start_menu_selected_border = "#908200"
 start_menu_selected_marker = "#FBE301"
-popup_bg = "#171B1C"
+# Keep the graphite surface translucent so the shared popup blur remains visible.
+popup_bg = "rgba(23,27,28,0.72)"
 popup_border = "#3B4242"
+popup_blur = true
 popup_card_bg = "#202627"
 popup_card_fg = "#E3E5E3"
 popup_card_dim = "#A2A8A6"
