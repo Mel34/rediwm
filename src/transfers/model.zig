@@ -243,7 +243,7 @@ pub const Model = struct {
             if (job.state.isTerminal()) continue;
             s.active += 1;
             s.rate +|= job.rate;
-            if (job.kind != .extract) {
+            if (job.kind != .extract and !job.choose_files) {
                 s.pausable += 1;
                 if (job.state == .paused) s.paused += 1;
             }
@@ -469,4 +469,14 @@ pub fn shortPath(buf: []u8, path: []const u8, home: []const u8) []const u8 {
 
 test {
     _ = @import("model_tests.zig");
+}
+
+test "pause summary excludes archive and choose-files jobs" {
+    var model: Model = .{};
+    model.apply(.{ .id = 1, .kind = .extract, .state = .running });
+    model.apply(.{ .id = 2, .kind = .download, .state = .running, .choose_files = true });
+    const summary = model.summary();
+    try std.testing.expectEqual(@as(usize, 2), summary.active);
+    try std.testing.expectEqual(@as(usize, 0), summary.pausable);
+    try std.testing.expect(!summary.all_paused);
 }
