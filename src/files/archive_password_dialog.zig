@@ -3,7 +3,6 @@ const std = @import("std");
 const i18n = @import("i18n");
 const tr = i18n.tr;
 const App = @import("app.zig").App;
-const Dialog = @import("app_model.zig").Dialog;
 const header = @import("header.zig");
 const ui = @import("ui");
 const shell_ui = ui.cairo;
@@ -11,7 +10,6 @@ const ui_theme = ui.theme;
 const ui_dialog = ui.widgets.dialog;
 const ui_button = ui.widgets.button;
 const ui_field = ui.widgets.field;
-const secret_input = ui.widgets.secret_input;
 const app_draw = @import("app_draw.zig");
 const c = @import("c.zig").api;
 
@@ -66,14 +64,12 @@ pub fn geometry(w: i32, h: i32, placement: ui_dialog.Placement) Geometry {
 }
 
 pub fn pointerButton(self: *App, x: f64, y: f64, pressed: bool) bool {
-    const dlg = self.dialog orelse return false;
-    const state = dlg.archive_password orelse return false;
+    const state = if (self.dialog) |*dlg| &dlg.archive_password.? else return false;
     return state.placement.button(toUi(centeredPanel(self.w, self.h)), self.w, self.h, x, y, pressed);
 }
 
 pub fn motion(self: *App, x: f64, y: f64) bool {
-    const dlg = self.dialog orelse return false;
-    const state = dlg.archive_password orelse return false;
+    const state = if (self.dialog) |*dlg| &dlg.archive_password.? else return false;
     return state.placement.motion(toUi(centeredPanel(self.w, self.h)), self.w, self.h, x, y);
 }
 
