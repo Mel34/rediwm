@@ -2706,6 +2706,15 @@ pub const Manager = struct {
         {
             return error.InvalidJobState;
         }
+        // Archive extraction/creation currently run as one bounded worker
+        // operation and do not implement pause checkpoints. Reject pause at
+        // the manager boundary rather than pretending it took effect.
+        for (job.operations.items) |operation| {
+            if (operation.kind == .archive_extract or
+                operation.kind == .archive_member_extract or
+                operation.kind == .archive_create)
+                return error.InvalidJobState;
+        }
         if (job.operation_state_counts[@backingInt(OperationState.running)] != 0) {
             job.pause_requested = true;
             return;
