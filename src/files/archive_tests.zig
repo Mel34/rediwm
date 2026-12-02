@@ -586,14 +586,11 @@ test "archive extraction reserves free space and enforces a cumulative byte budg
         error.InsufficientSpace,
         archive.extractWithByteBudgetForTesting(mem, source, stage, &cancel, 13),
     );
+    var output_buffer: [32]u8 = undefined;
     const first = try std.fmt.allocPrint(mem, "{s}/first.txt", .{stage});
     defer mem.free(first);
-    const first_z = try mem.dupeSentinel(u8, first, 0);
-    defer mem.free(first_z);
-    try std.testing.expect(c.access(first_z, c.F_OK) == 0);
+    try std.testing.expectEqualStrings("payload", try readTestFile(first, &output_buffer));
     const second = try std.fmt.allocPrint(mem, "{s}/second.txt", .{stage});
     defer mem.free(second);
-    const second_z = try mem.dupeSentinel(u8, second, 0);
-    defer mem.free(second_z);
-    try std.testing.expect(c.access(second_z, c.F_OK) != 0);
+    try std.testing.expectEqualStrings("", try readTestFile(second, &output_buffer));
 }
