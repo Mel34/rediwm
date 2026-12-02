@@ -92,3 +92,9 @@ test "the model keeps live jobs, drops retired ones and lists the running oldest
     try std.testing.expectEqual(@as(?f64, 0.25), fraction(.{ .completed_bytes = 1, .total_bytes = 4 }));
     try std.testing.expectEqual(@as(?f64, null), fraction(.{}));
 }
+
+test "archive extraction jobs cannot be paused" {
+    try std.testing.expect(!canPause(.{ .kind = .extract, .state = .running }));
+    try std.testing.expect(canPause(.{ .kind = .copy, .state = .running }));
+    try std.testing.expect(canPause(.{ .kind = .move, .state = .queued }));
+}
