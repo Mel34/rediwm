@@ -94,6 +94,7 @@ const min_space_reserve: u64 = 256 * 1024 * 1024;
 const max_space_reserve: u64 = 1024 * 1024 * 1024;
 const max_archive_entries: usize = 250_000;
 const max_archive_path_bytes: usize = 32 * 1024 * 1024;
+const metadata_reserve_per_component: u64 = 16 * 1024;
 
 /// Bounds metadata work independently of decompressed payload bytes. Empty
 /// files and directory-only archives still consume inodes and filesystem
@@ -147,6 +148,14 @@ const ExtractionBudget = struct {
         self.remaining -= amount;
     }
 };
+
+fn metadataReservationBytes(path: []const u8) !u64 {
+    const separators: u64 = @intCast(std.mem.count(u8, path, "/"));
+    const components = std.math.add(u64, separators, 1) catch
+        return error.ArchiveTooLarge;
+    return std.math.mul(u64, components, metadata_reserve_per_component) catch
+        error.ArchiveTooLarge;
+}
 
 fn availableBytes(fd: c_int) !u64 {
     var stats: c.struct_statvfs = undefined;
@@ -687,6 +696,13 @@ fn extractSelected(
             }
         }
         if (!selected_entry) continue;
+        // Account conservatively for inode/directory metadata as well as
+        // payload bytes. Repeated path components are intentionally charged
+        // again: avoiding underestimation is more important than maximizing
+        // throughput for archives with very large numbers of tiny entries.
+        const metadata_bytes = try metadataReservationBytes(name);
+        try budget.ensure(metadata_bytes);
+        budget.consume(metadata_bytes);
         const kind = a.archive_entry_filetype(entry);
         if (members != null and kind != c.S_IFREG and kind != c.S_IFDIR)
             return error.UnsupportedArchiveEntry;
@@ -789,4 +805,15 @@ test "archive entry budget bounds empty entries and aggregate pathname bytes" {
     var names: ArchiveEntryBudget = .{};
     try names.account(max_archive_path_bytes);
     try std.testing.expectError(error.ArchiveTooLarge, names.account(1));
+}
+
+test "archive metadata reservation accounts for every path component" {
+    try std.testing.expectEqual(
+        metadata_reserve_per_component,
+        try metadataReservationBytes("file.bin"),
+    );
+    try std.testing.expectEqual(
+        metadata_reserve_per_component * 3,
+        try metadataReservationBytes("one/two/file.bin"),
+    );
 }
