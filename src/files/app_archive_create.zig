@@ -100,8 +100,8 @@ pub fn open(self: *App) void {
         self.setStatusNotice(tr("Could not prepare archive"), true);
         return;
     };
-    errdefer self.allocator.free(password_storage);
     const confirm_storage = self.allocator.alloc(u8, 4096) catch {
+        self.allocator.free(password_storage);
         for (owned_paths) |path| self.allocator.free(path);
         self.allocator.free(owned_paths);
         self.setStatusNotice(tr("Could not prepare archive"), true);
