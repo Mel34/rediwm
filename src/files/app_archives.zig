@@ -385,13 +385,10 @@ pub fn onRecord(self: *App, record: io_service.JobRecord) bool {
             list.remove(archive, self.allocator);
         },
         .extract => |extract| {
-            if (record.state == .failed) {
+            if (record.state == .failed and record.error_code == @intFromEnum(@import("io_coordinator_codes.zig").RejectionCode.archive_authentication_required)) {
                 archive.password_prompt_pending = true;
                 archive.password_attempts +|= 1;
-                self.setStatusNotice(
-                    tr("Archive extraction failed. If it is password-protected, enter its password to retry."),
-                    true,
-                );
+                self.setStatusNotice(tr("This archive requires a password."), true);
                 return true;
             }
             finishNotice(self, archive.use, record.state);
@@ -399,13 +396,10 @@ pub fn onRecord(self: *App, record: io_service.JobRecord) bool {
             list.remove(archive, self.allocator);
         },
         .member, .@"export" => {
-            if (record.state == .failed) {
+            if (record.state == .failed and record.error_code == @intFromEnum(@import("io_coordinator_codes.zig").RejectionCode.archive_authentication_required)) {
                 archive.password_prompt_pending = true;
                 archive.password_attempts +|= 1;
-                self.setStatusNotice(
-                    tr("Archive operation failed. If it is password-protected, enter its password to retry."),
-                    true,
-                );
+                self.setStatusNotice(tr("This archive requires a password."), true);
                 return true;
             }
             if (record.state != .completed) {
