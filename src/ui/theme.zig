@@ -387,11 +387,11 @@ pub const Theme = struct {
     switcher_dim: [4]f32 = .{ 0.6, 0.62, 0.66, 1 },
     switcher_icon_bg: [4]f32 = .{ 0.10, 0.11, 0.13, 1 },
     switcher_selected_border: [4]f32 = .{ 1, 0.12, 0.20, 1 },
-    // Taskbar Wi-Fi and battery panels. Unset colours retain the stock look.
+    // Taskbar popups (Wi-Fi, battery, transfers and calendar). Unset colours retain the stock look.
     popup_bg: ?[4]f32 = null,
     popup_border: ?[4]f32 = null,
     popup_radius: f32 = 9,
-    popup_blur: bool = false,
+    popup_blur: bool = true,
     popup_card_bg: ?[4]f32 = null,
     popup_card_fg: ?[4]f32 = null,
     popup_card_dim: ?[4]f32 = null,
