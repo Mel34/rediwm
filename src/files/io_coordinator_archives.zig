@@ -86,6 +86,7 @@ pub fn submitArchiveCreate(
         .sources = @ptrCast(request.sources),
         .compression = request.compression,
         .format = request.format,
+        .passphrase = request.passphrase,
     }) catch |err| {
         std.debug.assert(manager.discardPlanningJob(job_id));
         return self.failSubmit(&record, err);

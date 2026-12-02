@@ -194,6 +194,7 @@ pub const ArchiveCreateOperationRequest = struct {
     sources: []const []const u8,
     compression: archive_create.Compression,
     format: archive_create.Format = .zip,
+    passphrase: ?[]const u8 = null,
 };
 
 /// Immutable Manager-owned input, available only to the current work token.
@@ -205,6 +206,7 @@ const OwnedArchiveCreateOperationRequest = struct {
     sources: [][]u8,
     compression: archive_create.Compression,
     format: archive_create.Format,
+    passphrase: ?[]u8 = null,
 
     fn deinit(
         self: *OwnedArchiveCreateOperationRequest,
@@ -214,6 +216,10 @@ const OwnedArchiveCreateOperationRequest = struct {
         allocator.free(self.final_name);
         for (self.sources) |source| allocator.free(source);
         allocator.free(self.sources);
+        if (self.passphrase) |value| {
+            std.crypto.secureZero(u8, value);
+            allocator.free(value);
+        }
     }
 };
 
@@ -1796,6 +1802,7 @@ pub const Manager = struct {
             .sources = request.sources,
             .compression = request.compression,
             .format = request.format,
+            .passphrase = request.passphrase,
         };
     }
 
@@ -2003,6 +2010,10 @@ pub const Manager = struct {
             .sources = sources,
             .compression = request.compression,
             .format = request.format,
+            .passphrase = if (request.passphrase) |value|
+                try self.allocator.dupe(u8, value)
+            else
+                null,
         };
         return operation_id;
     }

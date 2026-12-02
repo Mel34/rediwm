@@ -120,6 +120,26 @@ pub fn startCreation(
     format: @import("archive_create.zig").Format,
     compression: @import("archive_create.zig").Compression,
 ) bool {
+    return startCreationWithPassphrase(
+        self,
+        destination,
+        final_name,
+        sources,
+        format,
+        compression,
+        null,
+    );
+}
+
+pub fn startCreationWithPassphrase(
+    self: *App,
+    destination: []const u8,
+    final_name: []const u8,
+    sources: []const []const u8,
+    format: @import("archive_create.zig").Format,
+    compression: @import("archive_create.zig").Compression,
+    passphrase: ?[]const u8,
+) bool {
     const link = &self.service;
     const handle = link.handle orelse {
         self.setStatusNotice(tr("Could not start archive creation"), true);
@@ -155,13 +175,14 @@ pub fn startCreation(
     var command: io_service.Command = .{
         .kind = .submit_job,
         .submit_tag = link.next_tag,
-        .payload = io_service.OwnedPayload.createArchiveCreate(
+        .payload = io_service.OwnedPayload.createArchiveCreateWithPassphrase(
             self.allocator,
             destination,
             final_name,
             sources,
             format,
             compression,
+            passphrase,
         ) catch {
             self.setStatusNotice(tr("Could not prepare archive creation"), true);
             return false;

@@ -641,6 +641,7 @@ const ArchiveCreateInput = struct {
     compression: archive_create.Compression,
     source_count: usize,
     source_bytes: []const u8,
+    passphrase: ?[]const u8,
 };
 
 fn makeArchiveCreateInput(
@@ -650,7 +651,7 @@ fn makeArchiveCreateInput(
     details: io_manager.ArchiveCreateOperationDetails,
 ) !io_executor.OwnedPayload {
     const header_size = @sizeOf(io_manager.JobId) + @sizeOf(usize) + 2 +
-        @sizeOf(usize);
+        @sizeOf(usize) + @sizeOf(usize);
     var size = try std.math.add(usize, header_size, details.destination.len + 1);
     size = try std.math.add(usize, size, details.final_name.len + 1);
     for (details.sources) |source| {
@@ -673,8 +674,15 @@ fn makeArchiveCreateInput(
         bytes[cancel_end + 2 .. count_end],
         details.sources.len,
     );
+    const passphrase_len = if (details.passphrase) |value| value.len else 0;
+    const passphrase_end = count_end + @sizeOf(usize);
+    writeArchiveUnsigned(
+        usize,
+        bytes[count_end..passphrase_end],
+        passphrase_len,
+    );
 
-    var cursor: usize = count_end;
+    var cursor: usize = passphrase_end;
     for ([_][]const u8{ details.destination, details.final_name }) |value| {
         @memcpy(bytes[cursor .. cursor + value.len], value);
         cursor += value.len;
@@ -687,8 +695,16 @@ fn makeArchiveCreateInput(
         bytes[cursor] = 0;
         cursor += 1;
     }
+    if (details.passphrase) |value| {
+        @memcpy(bytes[cursor .. cursor + value.len], value);
+        cursor += value.len;
+    }
     std.debug.assert(cursor == bytes.len);
-    return .{ .allocator = allocator, .bytes = bytes };
+    return .{
+        .allocator = allocator,
+        .bytes = bytes,
+        .sensitive = details.passphrase != null,
+    };
 }
 
 fn parseArchiveCreateInput(
@@ -698,7 +714,8 @@ fn parseArchiveCreateInput(
     const job_end = @sizeOf(io_manager.JobId);
     const cancel_end = job_end + @sizeOf(usize);
     const count_end = cancel_end + 2 + @sizeOf(usize);
-    if (bytes.len < count_end + 3) return error.InvalidArchiveInput;
+    const passphrase_end = count_end + @sizeOf(usize);
+    if (bytes.len < passphrase_end + 3) return error.InvalidArchiveInput;
 
     const cancel_address = readArchiveUnsigned(
         usize,
@@ -719,12 +736,17 @@ fn parseArchiveCreateInput(
     };
     const source_count = readArchiveUnsigned(
         usize,
-        bytes[cancel_end + 1 .. count_end],
+        bytes[cancel_end + 2 .. count_end],
     );
     if (source_count == 0 or source_count > 250_000)
         return error.InvalidArchiveInput;
+    const passphrase_len = readArchiveUnsigned(
+        usize,
+        bytes[count_end..passphrase_end],
+    );
+    if (passphrase_len > 4096) return error.InvalidArchiveInput;
 
-    var remaining = bytes[count_end..];
+    var remaining = bytes[passphrase_end..];
     const destination_end = std.mem.indexOfScalar(u8, remaining, 0) orelse
         return error.InvalidArchiveInput;
     if (destination_end == 0) return error.InvalidArchiveInput;
@@ -744,7 +766,9 @@ fn parseArchiveCreateInput(
         if (end == 0) return error.InvalidArchiveInput;
         remaining = remaining[end + 1 ..];
     }
-    if (remaining.len != 0) return error.InvalidArchiveInput;
+    if (remaining.len != passphrase_len or
+        (passphrase_len > 0 and std.mem.indexOfScalar(u8, remaining, 0) != null))
+        return error.InvalidArchiveInput;
 
     return .{
         .job_id = readArchiveUnsigned(io_manager.JobId, bytes[0..job_end]),
@@ -755,6 +779,7 @@ fn parseArchiveCreateInput(
         .compression = compression,
         .source_count = source_count,
         .source_bytes = source_bytes,
+        .passphrase = if (passphrase_len == 0) null else remaining,
     };
 }
 
@@ -1140,12 +1165,13 @@ fn executeArchiveCreate(
         remaining = remaining[end + 1 ..];
     }
 
-    const archive_path = archive_create.createTemporaryFormat(
+    const archive_path = archive_create.createTemporaryFormatWithPassphrase(
         allocator,
         stage,
         sources.items,
         input.format,
         input.compression,
+        input.passphrase,
         input.cancel,
         null,
     ) catch |err| {

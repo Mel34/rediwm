@@ -128,12 +128,17 @@ pub const ArchiveCreateRequest = struct {
     sources: [][]u8,
     compression: archive_create.Compression,
     format: archive_create.Format = .zip,
+    passphrase: ?[]u8 = null,
 
     fn deinit(self: *ArchiveCreateRequest, allocator: std.mem.Allocator) void {
         allocator.free(self.destination);
         allocator.free(self.final_name);
         for (self.sources) |source| allocator.free(source);
         allocator.free(self.sources);
+        if (self.passphrase) |value| {
+            std.crypto.secureZero(u8, value);
+            allocator.free(value);
+        }
     }
 };
 
@@ -289,6 +294,26 @@ pub const OwnedPayload = struct {
         format: archive_create.Format,
         compression: archive_create.Compression,
     ) !*OwnedPayload {
+        return createArchiveCreateWithPassphrase(
+            allocator,
+            destination,
+            final_name,
+            source_paths,
+            format,
+            compression,
+            null,
+        );
+    }
+
+    pub fn createArchiveCreateWithPassphrase(
+        allocator: std.mem.Allocator,
+        destination: []const u8,
+        final_name: []const u8,
+        source_paths: []const []const u8,
+        format: archive_create.Format,
+        compression: archive_create.Compression,
+        passphrase: ?[]const u8,
+    ) !*OwnedPayload {
         if (!std.fs.path.isAbsolute(destination) or
             std.mem.indexOfScalar(u8, destination, 0) != null or
             source_paths.len == 0)
@@ -325,6 +350,16 @@ pub const OwnedPayload = struct {
         errdefer allocator.free(owned_destination);
         const owned_name = try allocator.dupe(u8, final_name);
         errdefer allocator.free(owned_name);
+        const owned_passphrase = if (passphrase) |value| blk: {
+            if (format != .zip or value.len == 0 or
+                std.mem.indexOfScalar(u8, value, 0) != null)
+                return error.InvalidPassphrase;
+            break :blk try allocator.dupe(u8, value);
+        } else null;
+        errdefer if (owned_passphrase) |value| {
+            std.crypto.secureZero(u8, value);
+            allocator.free(value);
+        };
 
         const owned_sources = try allocator.alloc([]u8, source_paths.len);
         var initialized: usize = 0;
@@ -345,6 +380,7 @@ pub const OwnedPayload = struct {
                 .sources = owned_sources,
                 .compression = compression,
                 .format = format,
+                .passphrase = owned_passphrase,
             } },
         };
         return payload;
