@@ -32,8 +32,10 @@ pub const Snapshot = struct {
     }
 };
 /// `token` tags a launch so its `Launched` report reaches the request that
-/// asked for it; zero launches untracked (the settings file).
-pub const Command = struct { kind: enum { launch, save, rename, folder, file, trash, empty_trash, delete, link, copy, move, drop, catalog, settings, send, trust }, path: []const u8, value: []const u8 = "", terminal: bool = false, folder: bool = false, fd: i32 = -1, launch_file: bool = false, token: u64 = 0 };
+/// asked for it; zero launches untracked (the settings file). Copies, moves,
+/// trash and deletion of the user's files are not commands: they are Files
+/// I/O jobs (`transfers.zig`).
+pub const Command = struct { kind: enum { launch, save, rename, folder, file, empty_trash, link, add_app, drop, catalog, settings, send, trust }, path: []const u8, value: []const u8 = "", terminal: bool = false, folder: bool = false, fd: i32 = -1, launch_file: bool = false, token: u64 = 0 };
 /// A spawned launch. The Wayland thread asks its host whether a window for
 /// it has appeared; the worker has no view of the compositor.
 pub const Launched = struct {
@@ -85,8 +87,8 @@ pub const Worker = struct {
     environ: std.process.Environ,
     child_env: std.process.Environ.Map,
     pending_child_env: ?std.process.Environ.Map = null,
-    /// Copies, moves, duplicates and trash, done by the Files I/O service on
-    /// a thread of their own (`transfers.zig`).
+    /// Copies, moves, duplicates, trash and deletion, done by the Files I/O
+    /// service on a thread of their own (`transfers.zig`).
     transfers: @import("transfers.zig").Transfers = undefined,
     dir: []const u8,
     layout: []const u8,
@@ -711,7 +713,7 @@ pub const Worker = struct {
                 if (fd < 0) return error.CreateFailed;
                 _ = c.close(fd);
             },
-            .rename, .move => { // No overwriting another desktop item.
+            .rename => { // No overwriting another desktop item.
                 const from = try a.dupeSentinel(u8, cmd.path, 0);
                 defer a.free(from);
                 const to = try a.dupeSentinel(u8, cmd.value, 0);
@@ -725,14 +727,34 @@ pub const Worker = struct {
                 defer a.free(to);
                 if (c.symlink(from, to) != 0) return error.LinkFailed;
             },
-            .delete => try @import("../files/ops.zig").deleteItems(self.io, &.{cmd.path}),
-            .trash, .empty_trash, .copy => {
-                const args: []const []const u8 = switch (cmd.kind) {
-                    .trash => &.{ "gio", "trash", "--", cmd.path },
-                    .empty_trash => &.{ "gio", "trash", "--empty" },
-                    else => &.{ "cp", "-R", "-n", "--", cmd.path, cmd.value },
-                };
-                var child = try std.process.spawn(self.io, .{ .argv = args, .environ_map = &self.child_env });
+            // Add Application…: the desktop's own launcher, an exact copy of
+            // the installed entry (`trustedLauncher` trusts exactly that).
+            // Not the user's files, so not a Files I/O job; one already
+            // there is left as it is.
+            .add_app => {
+                const content = try std.Io.Dir.cwd().readFileAlloc(self.io, cmd.path, a, .limited(512 * 1024));
+                defer a.free(content);
+                const to = try a.dupeSentinel(u8, cmd.value, 0);
+                defer a.free(to);
+                const fd = c.open(to, c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_CLOEXEC, @as(c_uint, 0o644));
+                if (fd < 0) {
+                    if (std.posix.errno(fd) == .EXIST) return;
+                    return error.CreateFailed;
+                }
+                defer _ = c.close(fd);
+                var written: usize = 0;
+                while (written < content.len) {
+                    const n = c.write(fd, content.ptr + written, content.len - written);
+                    if (n <= 0) {
+                        _ = c.unlink(to);
+                        return error.WriteFailed;
+                    }
+                    written += @intCast(n);
+                }
+            },
+            // Files I/O's `SubmitJob` has no empty-trash operation; see AGENTS.md.
+            .empty_trash => {
+                var child = try std.process.spawn(self.io, .{ .argv = &.{ "gio", "trash", "--empty" }, .environ_map = &self.child_env });
                 const result = try child.wait(self.io);
                 if (result != .exited or result.exited != 0) return error.FileOperationFailed;
             },

@@ -169,7 +169,7 @@ fn reposition(self: *App, index: usize) void {
     self.persist();
 }
 
-fn freePaths(paths: []const []const u8) void {
+pub fn freePaths(paths: []const []const u8) void {
     for (paths) |path| a.free(path);
     a.free(paths);
 }
@@ -182,7 +182,8 @@ pub fn pasteLocal(self: *App) void {
     self.worker.transfers.submit(.{ .operation = if (self.cut) .move else .copy, .sources = sources, .destination = destination });
 }
 
-fn dupePaths(paths: []const []const u8) ?[]const []const u8 {
+/// Owned copies of `paths`, as `transfers.Request.sources` takes them.
+pub fn dupePaths(paths: []const []const u8) ?[]const []const u8 {
     const out = a.alloc([]const u8, paths.len) catch return null;
     for (paths, 0..) |path, i| {
         out[i] = a.dupe(u8, path) catch {

@@ -6,14 +6,29 @@ Desktop keyboard focus and compositor drop targets are in the root
 * `App` (`app.zig`) and its worker (`watcher.zig`) never depend on the
   compositor; the worker is a thread that never calls the host. Tests set
   `REDIWM_DESKTOP_DIR`.
-* **Desktop never copies, moves or trashes files itself** for its own drags
-  and pastes: they are Files I/O jobs (`transfers.zig`, its own thread owned
-  by the worker; starts `rediwm-files --service` if needed; conflicts `ask`).
-  Internal releases go through `dnd.dropAction` (`app_transfer.dropDragged`),
-  Ctrl read at release; Home/Trash are never in a payload. Created duplicates
-  are placed at the drop point from the job's `results`. Inbound client drops
-  and pastes (`.drop` in the worker) are jobs too; only a link dropped on
-  empty space is made by the worker.
+* **Desktop never copies, moves, trashes or deletes the user's files
+  itself:** every such change is a Files I/O job (`transfers.zig`, its own
+  thread owned by the worker; starts `rediwm-files --service` if needed;
+  conflicts `ask` for transfers). That covers internal drops (through
+  `dnd.dropAction`, `app_transfer.dropDragged`, Ctrl read at release;
+  Home/Trash are never in a payload), Cut/Copy → Paste, inbound client drops
+  and pastes (`.drop` in the worker), and Move to Trash / Delete from the menu
+  or the Delete key (one job per confirmation, `app_actions.finishEdit`).
+  Created duplicates are placed at the drop point from the job's `results`.
+  The worker has no copy, move, trash or delete command; do not add one.
+  What it still writes is not a transfer of the user's files:
+  * a symlink for a copy dropped on empty space (`.link`);
+  * Add Application… (`.add_app`): the desktop's own launcher, an exact copy
+    of the installed `.desktop` entry, created exclusively and left alone if
+    one is already there;
+  * Empty Trash (`.empty_trash`, `gio trash --empty`): Files I/O's engine has
+    an empty-trash job but `SubmitJob` does not expose it (its operations are
+    copy, move, duplicate, trash, delete, each over 1–1024 sources). Moving it
+    means adding an operation to the wire contract
+    (`docs/plans/files-io-api.md`, `files/io_endpoint_wire.zig`), which needs
+    the Trash directory rather than sources.
+  Create/rename (New Folder, New File, F2), the layout file and Allow
+  Launching also stay in the worker.
 * **A drag that leaves the desktop becomes a Wayland drag**
   (`embedded_drag.zig`): when the pointer of an icon drag reaches anything
   but the desktop, `handOver` snapshots the files (`App.takeDrag`) and starts

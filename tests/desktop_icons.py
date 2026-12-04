@@ -31,7 +31,11 @@ def run():
         files_marker=tmp/'opened-folder'
         real_files=tmp/'launch-real-files'
         files_helper=helpers/'rediwm-files'
-        files_helper.write_text('#!/bin/sh\nprintf "%s" "$1" > "'+str(files_marker)+'"\n'
+        # Desktop's file operations (Delete, Move to Trash) are Files I/O
+        # jobs: the service is the real Files and records nothing.
+        files_helper.write_text('#!/bin/sh\n'
+            'if [ "$1" = --service ]; then exec "'+str(ROOT/'zig-out/bin/rediwm-files')+'" "$@"; fi\n'
+            'printf "%s" "$1" > "'+str(files_marker)+'"\n'
             'if [ -e "'+str(real_files)+'" ]; then exec "'+str(ROOT/'zig-out/bin/rediwm-files')+'" "$@"; fi\n')
         files_helper.chmod(0o755)
         # Keep Trash deterministic on /tmp mounts where gio rejects trashing.

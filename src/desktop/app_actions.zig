@@ -7,6 +7,7 @@ const grid = @import("grid.zig");
 const watcher = @import("watcher.zig");
 const rename = @import("rename.zig");
 const deletion = @import("../delete_dialog.zig");
+const transfer = @import("app_transfer.zig");
 const trash_properties = @import("../files/trash_properties.zig");
 const a = std.heap.c_allocator;
 
@@ -249,7 +250,8 @@ pub fn finishEdit(self: *App) void {
         const entry = if (self.applications) |*picker| picker.shortcut() orelse return else return;
         const dest = std.fmt.allocPrint(a, "{s}/{s}", .{ self.worker.dir, std.fs.path.basename(entry.desktop_file_path) }) catch return;
         defer a.free(dest);
-        self.worker.enqueue(.{ .kind = .copy, .path = entry.desktop_file_path, .value = dest });
+        // The desktop's own launcher, not a transfer of the user's files: the worker writes it.
+        self.worker.enqueue(.{ .kind = .add_app, .path = entry.desktop_file_path, .value = dest });
         self.closePicker();
         self.edit = .none;
         return;
@@ -262,11 +264,12 @@ pub fn finishEdit(self: *App) void {
     defer self.edit = .none;
     if (self.edit == .trash) {
         if (self.deletion.empty_trash) {
+            // Files I/O's `SubmitJob` has no empty-trash operation (src/desktop/AGENTS.md).
             self.worker.enqueue(.{ .kind = .empty_trash, .path = "" });
-        } else {
-            for (self.deletion.paths.items) |path| {
-                self.worker.enqueue(.{ .kind = if (self.deletion.permanent) .delete else .trash, .path = path });
-            }
+        } else if (transfer.dupePaths(self.deletion.paths.items)) |sources| {
+            // One Files I/O job for the whole confirmation: one progress
+            // entry, one notice if part of it fails.
+            self.worker.transfers.submit(.{ .operation = if (self.deletion.permanent) .delete else .trash, .sources = sources });
         }
         self.deletion.deinit();
         return;

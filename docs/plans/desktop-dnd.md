@@ -1,6 +1,6 @@
 # Desktop drag-and-drop completion
 
-Status: internal transfers (section 2) validated on the user's machine; outbound Wayland DnD (section 3) implemented, awaiting manual validation.
+Status: merged as #175. Internal transfers (section 2) validated on the user's machine; outbound Wayland DnD (section 3) partly validated (below). Follow-up: every remaining trash/delete path is a Files I/O job (branch feat/desktop-io-followup).
 Depends on: the Files I/O submission API (docs/plans/files-io-api.md, merged as #174).
 Baseline: upstream master b1c67506d73bc8ceacf3085b131366c4238a7861.
 Branch: feat/desktop-dnd.
@@ -94,9 +94,11 @@ No unrelated Files refactoring, new drag protocol, or redesign of desktop layout
 - [x] Define Home as a valid destination, not a transferable virtual icon.
 - [x] Architecture audit and implementation design (Files I/O API first, merged #174).
 - [x] Internal desktop transfers (implemented; manual validation pending).
-- [x] Outbound Wayland source (implemented; manual validation pending).
+- [x] Outbound Wayland source (merged #175; plain drag into Files validated, Ctrl case and the rest of the matrix open).
+- [x] Menu/keyboard Move to Trash and Delete as Files I/O jobs; worker copy/move/trash/delete commands removed (follow-up).
 - [ ] Hardening and regression tests.
-- [ ] Manual validation and PR.
+- [x] PR (#175).
+- [ ] Manual validation of the outbound matrix.
 
 ## Recorded results
 
@@ -106,3 +108,12 @@ No unrelated Files refactoring, new drag protocol, or redesign of desktop layout
 - 2026-12-04, user's machine: `zig build test` and `zig build` pass (911 passed, 5 skipped, 0 failed in Files). Live test of internal transfers: works; requested change — a Ctrl+drag of several icons must copy the whole group with the stack/badge, placed apart at the drop point. Done in the follow-up commit (Ctrl+press no longer drops the grabbed icon from the selection; per-source drop cells).
 
 - 2026-12-04, sandbox (Zig 0.17.1, wlroots 0.20.2, running as root, no GPU): `zig build test` with the PDF test step disabled locally (Zig build-runner crash in this environment only): all suites pass except the known root-only `dirsize: an unreadable folder gives a partial result`. New tests: `dnd.dropAction` table, Files endpoint socket path, `SubmitJob` encoding. `zig build rediwm` compiles. No runtime validation here (no DRM device); the manual matrix is still open.
+
+- 2026-12-04, user's machine, nested session on the merged branch: dragging desktop icons into a folder in rediwm-files works (hand-over, drop, move by Files). The same drag with Ctrl did not copy. Not yet known whether the host session kept Ctrl from the nested one: Ctrl+drag to empty desktop space in the same session tells them apart (both read `seat.getKeyboard().getModifiers()`); if that duplicates, run `WAYLAND_DEBUG=client rediwm-files` and look at the drop's `wl_data_offer.action` (1 copy, 2 move). Not yet live-tested: dragging out and back onto the desktop, Escape mid-drag, a window that refuses the drop, a drag into a non-Files app (Firefox upload). Open hardening: hover highlight for desktop folder/Home/Trash targets during internal drags.
+
+## Follow-up: the remaining delete paths
+
+- Move to Trash and Delete from the context menu and the Delete key are one Files I/O job per confirmation (`trash` or `delete` over every confirmed path; `app_actions.finishEdit`), so they get Files' progress and a desktop notice on failure like drops do. Before, the worker ran `gio trash` or a recursive delete per path.
+- The worker's `copy`, `move`, `trash` and `delete` commands (`cp -R -n`, `renameNoReplace`, `gio trash`) are gone; rename keeps its own no-replace rename.
+- Kept local, documented in `src/desktop/AGENTS.md`: the symlink a copy drop makes on empty space; Add Application…, now its own `.add_app` command that writes an exact copy of the installed entry exclusively (it was `cp -R -n` under the shared copy command); Empty Trash, because `SubmitJob` has no empty-trash operation even though the engine has the job.
+- `tests/desktop_icons.py`: its `rediwm-files` stub now runs the real Files for `--service`, since the deletion steps there are Files jobs now.
